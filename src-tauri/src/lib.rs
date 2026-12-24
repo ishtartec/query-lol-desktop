@@ -1,3 +1,4 @@
+mod advisor;
 mod clip;
 mod config;
 mod hud;
@@ -560,6 +561,60 @@ async fn refresh_matchup(
     }
 }
 
+async fn pick_advice(
+    state: &SharedState,
+    draft: &models::DraftState,
+    region: &str,
+    position: &str,
+    lane: &[advisor::LaneChampion],
+    mastery: &std::collections::HashMap<i64, advisor::Mastery>,
+    pickable: &std::collections::HashSet<i64>,
+) -> advisor::PickAdvice {
+    let picked = |p: &&models::DraftPlayer| p.champion_id > 0;
+    let me = draft.allies.iter().find(|a| a.is_local);
+    let allies: Vec<i64> = draft.allies.iter().filter(|a| !a.is_local).filter(picked).map(|a| a.champion_id).collect();
+    let taken: std::collections::HashSet<i64> = allies.iter().copied()
+        .chain(draft.enemies.iter().filter(picked).map(|e| e.champion_id))
+        .chain(draft.ally_bans.iter().chain(&draft.enemy_bans).copied())
+        .collect();
+    let opponent = draft.enemies.iter().filter(picked)
+        .find(|e| !e.position.is_empty() && map_position(&e.position) == position);
+
+    let facing: Vec<i64> = match opponent {
+        Some(e) => vec![e.champion_id],
+        None => advisor::likely_opponents(lane, &taken).iter().map(|o| o.champion_id).collect(),
+    };
+    let requests: Vec<_> = facing.into_iter().map(|id| {
+        let (region, position) = (region.to_string(), position.to_string());
+        (id, tokio::spawn(async move { opgg::fetch_matchups(&region, id, &position).await }))
+    }).collect();
+    let mut matchups = std::collections::HashMap::new();
+    for (id, request) in requests {
+        match request.await {
+            Ok(Ok(m)) => { matchups.insert(id, m); }
+            Ok(Err(e)) => log::warn!("No matchups for {}: {}", id, e),
+            Err(e) => log::warn!("Matchup request for {} died: {}", id, e),
+        }
+    }
+
+    let mut recent = std::collections::HashMap::new();
+    for m in &state.lock().await.match_history { *recent.entry(m.champion_id).or_insert(0) += 1; }
+
+    advisor::advise(&advisor::Draft {
+        position,
+        lane,
+        opponent: opponent.map(|e| e.champion_id),
+        opponent_estimated: opponent.is_some_and(|e| e.position_estimated),
+        matchups: &matchups,
+        allies: &allies,
+        taken: &taken,
+        pickable,
+        hovered: me.map(|m| m.champion_id).filter(|id| *id > 0 && !taken.contains(id)),
+        mastery,
+        recent: &recent,
+    })
+}
+
 async fn poll_loop(
     creds: models::LcuCredentials,
     state: SharedState,
@@ -578,6 +633,9 @@ async fn poll_loop(
     // One notification per ready check; reset once the phase moves on, so a
     // declined check followed by a new one notifies again.
     let mut ready_check_notified = false;
+    // Read again on every champion select: both change between games.
+    let mut mastery = std::collections::HashMap::new();
+    let mut pickable = std::collections::HashSet::new();
 
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -596,7 +654,7 @@ async fn poll_loop(
                 s.matchup = None;
                 s.counters.clear();
                 s.draft = None;
-                s.recommendations = vec![];
+                s.advice = None;
                 let _ = app_handle.emit("app-state-changed", s.clone());
                 break;
             }
@@ -632,7 +690,7 @@ async fn poll_loop(
         ready_check_notified = false;
 
         if phase == "ChampSelect" {
-            // Detect game mode + fetch ban suggestions + comfort picks on first tick
+            // Detect game mode + fetch ban suggestions on first tick
             let first_tick = state.lock().await.status != ConnectionStatus::ChampSelect;
             if first_tick {
                 let mut is_aram_mode = false;
@@ -644,10 +702,7 @@ async fn poll_loop(
 
                 if !is_aram_mode {
                     // Extract what we need from state BEFORE making HTTP calls
-                    let (region, history) = {
-                        let s = state.lock().await;
-                        (s.region.clone(), s.match_history.clone())
-                    };
+                    let region = state.lock().await.region.clone();
 
                     if let Ok(session) = lcu::get_champ_select_session(&creds).await {
                         let my_pos = session.my_team.iter()
@@ -661,35 +716,11 @@ async fn poll_loop(
                         if let Ok(bans) = opgg::fetch_ban_suggestions(&region, opgg_pos).await {
                             state.lock().await.ban_suggestions = bans;
                         }
-
-                        // Calculate comfort picks from match history
-                        let mut champ_counts: std::collections::HashMap<i64, i32> = std::collections::HashMap::new();
-                        for m in &history {
-                            *champ_counts.entry(m.champion_id).or_insert(0) += 1;
-                        }
-                        let mut top_champs: Vec<(i64, i32)> = champ_counts.into_iter()
-                            .filter(|(_, count)| *count >= 2)
-                            .collect();
-                        top_champs.sort_by(|a, b| b.1.cmp(&a.1));
-                        top_champs.truncate(3);
-
-                        if !top_champs.is_empty() {
-                            let champ_ids: Vec<i64> = top_champs.iter().map(|(id, _)| *id).collect();
-                            if let Ok(win_rates) = opgg::fetch_champion_win_rates(
-                                &region, opgg_pos, &champ_ids
-                            ).await {
-                                let comfort: Vec<models::ComfortPick> = top_champs.iter().map(|(id, count)| {
-                                    models::ComfortPick {
-                                        champion_id: *id,
-                                        games_played: *count,
-                                        meta_win_rate: win_rates.get(id).copied().unwrap_or(0.5),
-                                    }
-                                }).collect();
-                                state.lock().await.comfort_picks = comfort;
-                            }
-                        }
                     }
                 }
+                mastery.clear();
+                pickable.clear();
+                last_draft_hash = 0;
             }
             let is_aram = state.lock().await.game_mode == "aram";
 
@@ -699,7 +730,20 @@ async fn poll_loop(
             };
 
             let (mut champion_id, position, champion_locked) = lcu::extract_champion_from_session(&session);
-            let draft = lcu::extract_draft_state(&session);
+            let mut draft = lcu::extract_draft_state(&session);
+
+            // The lane we advise for, and everyone's likely lanes. Cached, so
+            // this costs one request per champion select.
+            let (region, my_lane) = {
+                let s = state.lock().await;
+                let assigned = draft.allies.iter().find(|a| a.is_local).map(|a| a.position.as_str()).unwrap_or("");
+                let lane = if assigned.is_empty() { advisor::main_lane(&s.match_history).unwrap_or("mid") } else { map_position(assigned) };
+                (s.region.clone(), lane)
+            };
+            let lanes = if is_aram { None } else {
+                opgg::fetch_lanes(&region, my_lane).await.map_err(|e| log::warn!("No lane data: {}", e)).ok()
+            };
+            if let Some((_, rates)) = &lanes { advisor::estimate_lanes(&mut draft.enemies, rates); }
 
             // If our hovered/intended champion got banned, drop the pick so the
             // stale build is cleared and pick recommendations come back. You can
@@ -734,6 +778,9 @@ async fn poll_loop(
                 for e in &draft.enemies { e.champion_id.hash(&mut hasher); }
                 for b in &draft.ally_bans { b.hash(&mut hasher); }
                 for b in &draft.enemy_bans { b.hash(&mut hasher); }
+                my_lane.hash(&mut hasher);
+                // Turns true once, when the lane data finally loads.
+                lanes.is_some().hash(&mut hasher);
                 hasher.finish()
             };
 
@@ -868,39 +915,28 @@ async fn poll_loop(
                     .unwrap_or_default();
                 let opgg_pos = map_position(&my_pos);
 
-                // Only recommend until we've locked in our pick (a hovered champion
-                // still counts as "not decided") and not ARAM.
-                if !champion_locked && !opgg_pos.is_empty() && !is_aram {
-                    let enemies_with_pos: Vec<(i64, String)> = draft.enemies.iter()
-                        .filter(|e| e.champion_id > 0)
-                        .map(|e| (e.champion_id, map_position(&e.position).to_string()))
-                        .collect();
-                    let ally_ids: Vec<i64> = draft.allies.iter()
-                        .filter(|a| !a.is_local)
-                        .map(|a| a.champion_id)
-                        .filter(|&id| id > 0)
-                        .collect();
-
-                    let all_bans: Vec<i64> = draft.ally_bans.iter().chain(draft.enemy_bans.iter()).copied().collect();
-                    let (comfort_map, ban_suggestion_ids): (std::collections::HashMap<i64, i32>, Vec<i64>) = {
-                        let s = state.lock().await;
-                        let cm = s.comfort_picks.iter()
-                            .map(|c| (c.champion_id, c.games_played))
-                            .collect();
-                        let bs = s.ban_suggestions.iter().map(|b| b.champion_id).collect();
-                        (cm, bs)
-                    };
-                    match opgg::recommend_picks(
-                        &region, opgg_pos, &enemies_with_pos, &all_bans, &ally_ids,
-                        &comfort_map, &ban_suggestion_ids,
-                    ).await {
-                        Ok(recs) => {
-                            let mut s = state.lock().await;
-                            s.recommendations = recs;
-                            let _ = app_handle.emit("app-state-changed", s.clone());
+                // Advise until the pick is locked in (hovering is not deciding).
+                if let (false, Some((lane, _))) = (champion_locked, &lanes) {
+                    if mastery.is_empty() {
+                        match lcu::get_mastery(&creds).await {
+                            Ok(m) => mastery = m,
+                            Err(e) => log::warn!("No mastery data: {}", e),
                         }
-                        Err(e) => log::warn!("Failed to get recommendations: {}", e),
                     }
+                    if pickable.is_empty() {
+                        match lcu::get_pickable_champions(&creds).await {
+                            Ok(p) => pickable = p,
+                            Err(e) => log::warn!("No list of pickable champions: {}", e),
+                        }
+                    }
+                    let advice = pick_advice(&state, &draft, &region, my_lane, lane, &mastery, &pickable).await;
+                    let mut s = state.lock().await;
+                    // One number per matchup on screen: the build header reads this.
+                    if let (Some(me), Some(them)) = (&advice.current, advice.opponent) {
+                        s.counters.insert(them.to_string(), me.win_rate);
+                    }
+                    s.advice = Some(advice);
+                    let _ = app_handle.emit("app-state-changed", s.clone());
                 }
 
                 // Fetch counters for visible enemies (even before we pick)
@@ -987,7 +1023,7 @@ async fn poll_loop(
                         s.matchup = None;
                         s.counters.clear();
                         s.draft = None;
-                        s.recommendations = vec![];
+                        s.advice = None;
                         last_champion_id = 0;
                         last_draft_hash = 0;
                         let _ = app_handle.emit("app-state-changed", s.clone());
@@ -1122,7 +1158,7 @@ async fn poll_loop(
                 s.matchup = None;
                 s.counters.clear();
                         s.draft = None;
-                        s.recommendations = vec![];
+                        s.advice = None;
                         last_champion_id = 0;
                         last_draft_hash = 0;
                         let _ = app_handle.emit("app-state-changed", s.clone());
@@ -1169,7 +1205,7 @@ async fn poll_loop(
                 s.matchup = None;
                 s.counters.clear();
                 s.draft = None;
-                s.recommendations = vec![];
+                s.advice = None;
                 s.post_game = None;
                 // Keep live_game until post-game has consumed snapshots
                 if s.live_game.as_ref().and_then(|lg| lg.live_data.as_ref()).map(|ld| ld.snapshots.is_empty()).unwrap_or(true) {

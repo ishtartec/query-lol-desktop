@@ -200,6 +200,21 @@ impl View {
     }
 }
 
+pub fn tier_name(tier: &str) -> &str {
+    match tier {
+        "IRON" => "FERRO",
+        "SILVER" => "PRATA",
+        "GOLD" => "OURO",
+        "PLATINUM" => "PLATINA",
+        "EMERALD" => "ESMERALDA",
+        "DIAMOND" => "DIAMANTE",
+        "MASTER" => "MESTRE",
+        "GRANDMASTER" => "GRÃO-MESTRE",
+        "CHALLENGER" => "DESAFIANTE",
+        other => other, // BRONZE is the same word
+    }
+}
+
 fn lane_index(position: &str) -> Option<usize> {
     match position.to_ascii_uppercase().as_str() {
         "TOP" => Some(0),
@@ -306,12 +321,17 @@ pub fn clock(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// One decimal, Brazilian style.
+pub fn decimal(value: f64) -> String {
+    format!("{value:.1}").replace('.', ",")
+}
+
 pub fn thousands(value: f64) -> String {
     let n = value.round() as i64;
     let digits = n.abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(','); }
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push('.'); }
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
@@ -368,9 +388,9 @@ mod tests {
     fn formats() {
         assert_eq!(clock(299.2), "5:00");
         assert_eq!(clock(61.0), "1:01");
-        assert_eq!(thousands(12345.4), "12,345");
+        assert_eq!(thousands(12345.4), "12.345");
         assert_eq!(thousands(950.0), "950");
-        assert_eq!(thousands(-1200.0), "-1,200");
+        assert_eq!(thousands(-1200.0), "-1.200");
     }
 
     #[test]

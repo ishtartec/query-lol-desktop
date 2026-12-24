@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
 import { Toggle, Segmented, Select, GearIcon, useDismiss, SectionLabel, Badge, CheckIcon, WarnIcon } from "./ui";
 import { useRecordings, RecordingCard, RecordingPlayer, RecordingsLibrary, RecordingNotice, RecIndicator, WatchPill, fmtClock as fmtGameClock, type Recording, type ChampionMap, type RecordingStatus, type Mistake } from "./recordings";
+import { PickAdvisor, type PickAdvice } from "./PickAdvisor";
 import { listen } from "@tauri-apps/api/event";
 // getCurrentWebviewWindow is used in main.tsx for overlay detection
 import { check } from "@tauri-apps/plugin-updater";
@@ -34,6 +35,7 @@ interface DraftPlayer {
   champion_id: number;
   position: string;
   is_local: boolean;
+  position_estimated: boolean;
 }
 
 interface DraftState {
@@ -41,37 +43,6 @@ interface DraftState {
   enemies: DraftPlayer[];
   ally_bans: number[];
   enemy_bans: number[];
-}
-
-interface PickRecommendation {
-  champion_id: number;
-  score: number;
-  win_rate: number;
-  meta_wr: number;
-  counter_bonus: number;
-  comfort_score: number;
-  comfort_games: number;
-  counters_count: number;
-  synergies_count: number;
-  top_counter_targets: number[];
-}
-
-type RecTier = "S" | "A" | "B" | "C" | "D";
-type RecCategory = "safe" | "counter" | "comfort" | "synergy";
-
-type RecReason =
-  | { kind: "counter"; championIds: number[] }
-  | { kind: "comfort"; games: number }
-  | { kind: "synergy"; trait: string }
-  | { kind: "meta"; tier: RecTier };
-
-interface RankedRecommendation extends PickRecommendation {
-  final_score: number;        // 0-100
-  tier: RecTier;
-  category: RecCategory;
-  synergy_bonus: number;      // signed, frontend-computed
-  missing_traits_filled: string[];
-  reasons: RecReason[];
 }
 
 interface PostGamePlayer {
@@ -251,12 +222,6 @@ interface BanSuggestion {
   score: number;
 }
 
-interface ComfortPick {
-  champion_id: number;
-  games_played: number;
-  meta_win_rate: number;
-}
-
 interface LpEntry {
   timestamp: number;
   lp: number;
@@ -367,14 +332,13 @@ interface AppState {
   ranked: RankedInfo | null;
   lp_history: LpEntry[];
   ban_suggestions: BanSuggestion[];
-  comfort_picks: ComfortPick[];
   prediction: GamePrediction | null;
   match_history: MatchHistoryEntry[];
   live_game: LiveGameState | null;
   post_game: PostGameStats | null;
   game_mode: string;
   aram_bench: AramBenchChampion[];
-  recommendations: PickRecommendation[];
+  advice: PickAdvice | null;
   ban_phase_active: boolean;
   auto_apply: boolean;
   tts_enabled: boolean;
@@ -479,83 +443,16 @@ function sortByPosition<T extends { position: string }>(players: T[]): T[] {
 // --- Champion traits for adaptive item recommendations ---
 
 // Champions tagged by relevant trait (champion IDs)
-const TRAIT_HEALERS = new Set([
-  16,  // Soraka
-  266, // Aatrox
-  8,   // Vladimir
-  36,  // Dr. Mundo
-  106, // Volibear
-  19,  // Warwick
-  50,  // Swain
-  154, // Zac
-  57,  // Maokai
-  427, // Ivern
-  117, // Lulu (W heal)
-  267, // Nami
-  37,  // Sona
-  350, // Yuumi (E heal)
-  887, // Gwen
-  86,  // Garen (passive)
-  122, // Darius (Q heal)
-  164, // Camille
-  141, // Kayn (red form)
-  876, // Lillia
-  80,  // Pantheon
-  5,   // Xin Zhao
-  2,   // Olaf
-  77,  // Udyr
-  420, // Illaoi
-  6,   // Urgot
-  82,  // Mordekaiser
-  83,  // Yorick
-  240, // Kled
-  58,  // Renekton
-  23,  // Tryndamere
-  11,  // Master Yi
-  10,  // Kayle
-  518, // Neeko
-  62,  // Wukong
-  777, // Yone
-  157, // Yasuo
-  39,  // Irelia
-  114, // Fiora
-  92,  // Riven
-  245, // Ekko
-  105, // Fizz
-  131, // Diana
-  84,  // Akali
-  55,  // Katarina
-  238, // Zed
-  91,  // Talon
-  121, // Kha'Zix
-  107, // Rengar
-  28,  // Evelynn
-  360, // Samira
-  119, // Draven
-  498, // Xayah
-  895, // Nilah
-  904, // Zaahen (Q heal on-attack + E damage→heal + passive revive)
-]);
+const TRAIT_HEALERS = new Set(gameData.traits.healers);
 
 // Champions with a hard, reliable engage tool (multi-target CC ult or long-range engage)
-const TRAIT_ENGAGE = new Set([
-  54, 79, 89, 12, 111, 57, 31, 516, 113, 526, 555, 412, 432, 53, 78, 154, 5,
-  64, 35, 60, 9, 20, 32, 121, 234, 254, 421, 875, 39, 80, 875, 254, 240, 233,
-  799, 904, 36, 86, 102, 106,
-]);
+const TRAIT_ENGAGE = new Set(gameData.traits.engage);
 
 // Frontline / tanky bodies that can soak damage in fights
-const TRAIT_FRONTLINE = new Set([
-  54, 14, 33, 36, 75, 31, 113, 154, 111, 89, 12, 201, 78, 57, 516, 526, 897, 875,
-  223, 412, 86, 98, 102, 106, 120, 150, 6, 20, 22, 32, 234, 254, 421, 200, 41,
-  48, 62, 240, 233, 799, 5, 64, 421, 233,
-]);
+const TRAIT_FRONTLINE = new Set(gameData.traits.frontline);
 
 // Reliable peel / disengage (slows, knockbacks, shields with CC)
-const TRAIT_PEEL = new Set([
-  117, 40, 432, 89, 111, 412, 53, 526, 497, 78, 16, 267, 902, 350, 888, 25,
-  57, 154, 12, 201, 223, 99, 161, 142, 127, 30,
-]);
+const TRAIT_PEEL = new Set(gameData.traits.peel);
 
 // Late-game scaling carries — power compounds with items/levels
 const TRAIT_SCALING = new Set([
@@ -564,10 +461,7 @@ const TRAIT_SCALING = new Set([
 ]);
 
 // Burst / high-priority targets
-const TRAIT_BURST = new Set([
-  84, 238, 91, 55, 105, 131, 245, 121, 107, 28, 7, 4, 246, 38, 45, 1, 99, 134,
-  99, 142, 711, 800, 805, 893, 910, 9, 35, 56, 141, 164, 234, 254, 950, 904, 360,
-]);
+const TRAIT_BURST = new Set(gameData.traits.burst);
 
 // Champions that put a damage-absorbing shield on an ALLY — the thing
 // Serpent's Fang actually reduces. Self-shields do not belong here: buying
@@ -603,16 +497,12 @@ const TRAIT_SHIELDERS = new Set([
 ]);
 
 // Champions with reliable hard CC (stuns/knockups/roots ≥1.0s, multi-target preferred)
-const TRAIT_HARD_CC = new Set([
-  54, 79, 89, 12, 111, 57, 31, 516, 113, 526, 555, 412, 432, 53, 78, 154, 5,
-  64, 35, 60, 9, 20, 32, 121, 234, 254, 421, 39, 80, 240, 233, 799, 904, 36,
-  102, 161, 90, 25, 99, 30, 555, 142, 134, 3, 526, 555, 875, 19, 26, 14,
-]);
+const TRAIT_HARD_CC = new Set(gameData.traits.hardCc);
 
 // Map champion ID to primary damage type: "ap" or "ad"
 const CHAMP_DAMAGE_TYPE: Record<number, "ap" | "ad"> = {};
 // AP champions
-[1,3,4,7,8,9,10,13,16,17,25,26,27,28,30,31,34,37,38,40,42,43,45,50,54,55,57,60,61,63,68,69,74,76,79,82,84,85,90,96,99,101,103,105,112,113,115,117,127,131,134,136,142,143,147,150,154,161,163,245,246,267,268,350,353,360,427,432,497,517,518,526,555,685,711,800,805,876,887,888,893,901,902,910,950].forEach(id => CHAMP_DAMAGE_TYPE[id] = "ap");
+gameData.traits.magicDamage.forEach(id => CHAMP_DAMAGE_TYPE[id] = "ap");
 // AD champions (rest default to AD for simplicity)
 
 interface ItemRec {
@@ -1053,138 +943,6 @@ function pickLaneOpponent(myPos: string | null | undefined, enemies: DraftPlayer
     if (bySecondary) return bySecondary;
   }
   return visible[0];
-}
-
-// Team-comp fit for a candidate pick. Looks at which traits the ally team is
-// missing and rewards candidates that fill them; penalises damage-type stacking
-// and redundancy with traits already over-represented.
-function computeTeamCompFit(
-  candidateId: number,
-  allyIds: number[],
-): { synergy_bonus: number; missing_traits_filled: string[] } {
-  if (allyIds.length === 0) {
-    return { synergy_bonus: 0, missing_traits_filled: [] };
-  }
-
-  const countTrait = (set: Set<number>, ids: number[]) => ids.filter(id => set.has(id)).length;
-
-  const allyAP = allyIds.filter(id => CHAMP_DAMAGE_TYPE[id] === "ap").length;
-  const allyAD = allyIds.filter(id => CHAMP_DAMAGE_TYPE[id] === "ad").length;
-  const candDmg = CHAMP_DAMAGE_TYPE[candidateId];
-
-  let bonus = 0;
-  const filled: string[] = [];
-
-  // Damage diversity: reward filling the minority side, penalise piling on
-  if (candDmg && allyIds.length >= 2) {
-    const diff = allyAP - allyAD;
-    if (candDmg === "ap" && diff <= -2) { bonus += 0.18; filled.push("AP diversity"); }
-    else if (candDmg === "ad" && diff >= 2) { bonus += 0.18; filled.push("AD diversity"); }
-    else if (candDmg === "ap" && diff >= 3) { bonus -= 0.15; }
-    else if (candDmg === "ad" && diff <= -3) { bonus -= 0.15; }
-  }
-
-  // Trait gap fills
-  const gaps: { set: Set<number>; label: string; weight: number; minAllies: number }[] = [
-    { set: TRAIT_FRONTLINE, label: "frontline", weight: 0.20, minAllies: 1 },
-    { set: TRAIT_ENGAGE,    label: "engage",    weight: 0.15, minAllies: 1 },
-    { set: TRAIT_PEEL,      label: "peel",      weight: 0.12, minAllies: 1 },
-    { set: TRAIT_HEALERS,   label: "sustain",   weight: 0.10, minAllies: 1 },
-    { set: TRAIT_HARD_CC,   label: "hard CC",   weight: 0.10, minAllies: 2 },
-  ];
-  for (const g of gaps) {
-    if (!g.set.has(candidateId)) continue;
-    const allyCoverage = countTrait(g.set, allyIds);
-    if (allyCoverage < g.minAllies) {
-      bonus += g.weight;
-      filled.push(g.label);
-    }
-  }
-
-  // Redundancy penalty for over-stacked burst comps
-  if (TRAIT_BURST.has(candidateId) && countTrait(TRAIT_BURST, allyIds) >= 3) {
-    bonus -= 0.10;
-  }
-
-  // Cap the signal so synergy can't dominate meta + counter
-  if (bonus > 0.45) bonus = 0.45;
-  if (bonus < -0.25) bonus = -0.25;
-
-  return { synergy_bonus: bonus, missing_traits_filled: filled.slice(0, 2) };
-}
-
-// Final score model. Anchored at 50; meta WR moves it ±20, signals add on top.
-// Tier thresholds chosen so a pure 52% meta pick lands in B (~64) and only
-// multi-signal alignment reaches S.
-function scoreToTier(score: number): RecTier {
-  if (score >= 85) return "S";
-  if (score >= 75) return "A";
-  if (score >= 65) return "B";
-  if (score >= 55) return "C";
-  return "D";
-}
-
-function finalizeRecommendations(
-  recs: PickRecommendation[],
-  allyIds: number[],
-  maxResults = 6,
-): RankedRecommendation[] {
-  const ranked: RankedRecommendation[] = recs.map(rec => {
-    const fit = computeTeamCompFit(rec.champion_id, allyIds);
-
-    const meta_contrib = (rec.meta_wr - 0.45) * 200;        // 50% → +10, 55% → +20
-    const counter_extra = rec.counter_bonus * 40;            // +0.1 → +4
-    const synergy_extra = fit.synergy_bonus * 30;            // +0.2 → +6
-    const comfort_extra = rec.comfort_score * 15;            // 1.0 → +15
-
-    const raw = 50 + meta_contrib + counter_extra + synergy_extra + comfort_extra;
-    const final_score = Math.max(0, Math.min(100, Math.round(raw)));
-    const tier = scoreToTier(final_score);
-
-    // Category = strongest non-meta signal if it's meaningful, else "safe"
-    let category: RecCategory = "safe";
-    const signals: { kind: RecCategory; value: number }[] = [
-      { kind: "counter", value: counter_extra },
-      { kind: "synergy", value: synergy_extra },
-      { kind: "comfort", value: comfort_extra },
-    ];
-    signals.sort((a, b) => b.value - a.value);
-    if (signals[0].value >= 4) category = signals[0].kind;
-
-    // Reasons (max 2 chips). Priority follows category, then a meta tag when there is room.
-    const reasons: RecReason[] = [];
-    if (rec.counters_count > 0 && rec.top_counter_targets.length > 0) {
-      reasons.push({ kind: "counter", championIds: rec.top_counter_targets });
-    }
-    if (fit.missing_traits_filled.length > 0 && reasons.length < 2) {
-      reasons.push({ kind: "synergy", trait: fit.missing_traits_filled[0] });
-    }
-    if (rec.comfort_games >= 2 && reasons.length < 2) {
-      reasons.push({ kind: "comfort", games: rec.comfort_games });
-    }
-    if (reasons.length === 0) {
-      reasons.push({ kind: "meta", tier });
-    }
-    // Re-prioritise so the chip that matches the category comes first
-    reasons.sort((a, b) => {
-      const aMatch = a.kind === category ? 0 : 1;
-      const bMatch = b.kind === category ? 0 : 1;
-      return aMatch - bMatch;
-    });
-
-    return {
-      ...rec,
-      final_score,
-      tier,
-      category,
-      synergy_bonus: fit.synergy_bonus,
-      missing_traits_filled: fit.missing_traits_filled,
-      reasons: reasons.slice(0, 2),
-    };
-  });
-
-  ranked.sort((a, b) => b.final_score - a.final_score);
-  return ranked.slice(0, maxResults);
 }
 
 // Rough estimate when OP.GG has no counter data for a matchup.
@@ -2660,9 +2418,9 @@ function App() {
     status: "disconnected", summoner_name: null, champion_id: null, champion_locked: false,
     champion_name: null, assigned_position: null, build: null,
     build_alternatives: null, matchup: null, counters: {},
-    draft: null, ranked: null, lp_history: [], ban_suggestions: [], comfort_picks: [], prediction: null,
+    draft: null, ranked: null, lp_history: [], ban_suggestions: [], prediction: null,
     match_history: [], live_game: null, post_game: null,
-    game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
+    game_mode: "classic", aram_bench: [], advice: null, ban_phase_active: false,
     auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
     game_goal: null, goal_history: [],
     hud_supported: false, hud: { panel: true, spells: true, placed: false }, hud_editing: false,
@@ -2756,14 +2514,6 @@ function App() {
     () => state.draft && !isAram ? pairLanes(state.draft.allies, state.draft.enemies) : [],
     [state.draft, isAram],
   );
-
-  const rankedRecs = useMemo(() => {
-    if (state.recommendations.length === 0) return [];
-    const allyIds = state.draft?.allies
-      .filter(a => !a.is_local && a.champion_id > 0)
-      .map(a => a.champion_id) ?? [];
-    return finalizeRecommendations(state.recommendations, allyIds);
-  }, [state.recommendations, state.draft?.allies]);
 
   return (
     <main className="app">
@@ -2908,28 +2658,19 @@ function App() {
                   ))}
               </div>
             </div>
-          ) : !state.champion_locked && rankedRecs.length > 0 && (
-            <div className="cs-recs-bar cs-recs-bar-v2">
-              <span className="cs-recs-label">Recommended</span>
-              <div className="cs-recs-scroll">
-                {rankedRecs.map(rec => (
-                  <RecommendationCard key={rec.champion_id} rec={rec} />
-                ))}
-              </div>
-            </div>
-          )}
+          ) : null}
 
           <div className="cs-main">
             {/* Left: Allies */}
             <div className="cs-left">
               {state.draft && (
                 <div className="cs-team">
-                  <h4 className="cs-team-label cs-team-ally">Your team</h4>
+                  <h4 className="cs-team-label cs-team-ally">Seu time</h4>
                   {state.draft.allies.map((p, i) => (
                     <div key={i} className={`cs-player ${p.is_local ? "cs-player-local" : ""}`}>
                       <ChampionIcon championId={p.champion_id} size={36} />
                       <div className="cs-player-info">
-                        <ChampionNameLabel championId={p.champion_id} fallback={p.is_local ? "You" : "..."} />
+                        <ChampionNameLabel championId={p.champion_id} fallback={p.is_local ? "Você" : "..."} />
                         {p.position && <span className="cs-player-pos"><PositionIcon pos={p.position} size={12} /> {POSITION_LABELS[p.position] || p.position.toUpperCase()}</span>}
                       </div>
                       <LaneVerdict pair={lanePairs.find(l => l.ally.champion_id === p.champion_id && p.champion_id > 0)} />
@@ -2954,11 +2695,15 @@ function App() {
 
             {/* Center: Build */}
             <div className="cs-center">
+              {state.advice && !state.champion_locked && !isAram && (
+                <PickAdvisor advice={state.advice} champions={champMap} iconUrl={championIconUrl} splashUrl={splashUrl}
+                  onPick={id => invoke("pick_champion", { championId: id }).catch(() => showError("Ainda não é a sua vez de escolher."))} />
+              )}
 
-              {!hasChampion && (
+              {!hasChampion && !state.advice && (
                 <div className="cs-empty">
                   <div className="pulse-ring pulse-ring-sm" />
-                  <p className="waiting-text">Pick a champion...</p>
+                  <p className="waiting-text">Escolha um campeão...</p>
                 </div>
               )}
 
@@ -3028,7 +2773,7 @@ function App() {
           <div className="cs-right">
             {state.draft && (
               <div className="cs-team">
-                <h4 className="cs-team-label cs-team-enemy">Enemy team</h4>
+                <h4 className="cs-team-label cs-team-enemy">Time inimigo</h4>
                 {state.draft.enemies.length > 0 ? state.draft.enemies.map((p, i) => {
                   const realWr = hasChampion && p.champion_id > 0 ? state.counters[p.champion_id.toString()] : undefined;
                   const wr = realWr;
@@ -3040,7 +2785,7 @@ function App() {
                       <ChampionIcon championId={p.champion_id} size={36} />
                       <div className="cs-player-info">
                         <ChampionNameLabel championId={p.champion_id} fallback="..." />
-                        {p.position && <span className="cs-player-pos"><PositionIcon pos={p.position} size={12} /> {POSITION_LABELS[p.position] || p.position.toUpperCase()}</span>}
+                        {p.position && <span className="cs-player-pos"><PositionIcon pos={p.position} size={12} /> {POSITION_LABELS[p.position] || p.position.toUpperCase()}{p.position_estimated && <span title="O cliente não informa a rota do inimigo; esta é a mais provável">?</span>}</span>}
                       </div>
                       {wr !== undefined && (
                         <Badge tone={wr >= 0.52 ? "positive" : wr <= 0.48 ? "negative" : "neutral"}
@@ -3056,7 +2801,7 @@ function App() {
                     </div>
                   );
                 }) : (
-                  <div className="cs-player-empty">Waiting for picks...</div>
+                  <div className="cs-player-empty">Esperando escolhas...</div>
                 )}
 
                 {state.draft.enemy_bans.length > 0 && (
@@ -3073,7 +2818,7 @@ function App() {
                 {/* Ban suggestions under enemies */}
                 {!hasChampion && state.ban_phase_active && state.ban_suggestions.length > 0 && (
                   <div style={{ marginTop: 12 }}>
-                    <h4 className="cs-team-label cs-team-enemy">Suggested bans</h4>
+                    <h4 className="cs-team-label cs-team-enemy">Bans sugeridos</h4>
                     {state.ban_suggestions.map(ban => (
                       <BanCard key={ban.champion_id} ban={ban} />
                     ))}
@@ -3161,56 +2906,6 @@ function App() {
 function ChampionNameLabel({ championId, fallback }: { championId: number; fallback: string }) {
   const info = useChampionName(championId);
   return <span className="draft-champ-name">{info?.name || fallback}</span>;
-}
-
-// --- Recommendation Card ---
-
-function ReasonChip({ reason }: { reason: RecReason }) {
-  if (reason.kind === "counter") {
-    return <ReasonChipCounter ids={reason.championIds} />;
-  }
-  if (reason.kind === "comfort") {
-    return <span className="cs-rec-reason reason-comfort">Played {reason.games}×</span>;
-  }
-  if (reason.kind === "synergy") {
-    return <span className="cs-rec-reason reason-synergy">Fills {reason.trait}</span>;
-  }
-  return <span className="cs-rec-reason reason-meta">{reason.tier}-tier meta</span>;
-}
-
-function ReasonChipCounter({ ids }: { ids: number[] }) {
-  const first = useChampionName(ids[0]);
-  const name = first?.name ?? "enemy";
-  const more = ids.length > 1 ? ` +${ids.length - 1}` : "";
-  return <span className="cs-rec-reason reason-counter">Counters {name}{more}</span>;
-}
-
-function RecommendationCard({ rec }: { rec: RankedRecommendation }) {
-  return (
-    <button
-      className="cs-rec-card"
-      type="button"
-      title={`Meta ${(rec.meta_wr * 100).toFixed(1)}% · Counter ${rec.counter_bonus >= 0 ? "+" : ""}${(rec.counter_bonus * 100).toFixed(1)} · Synergy ${rec.synergy_bonus >= 0 ? "+" : ""}${(rec.synergy_bonus * 100).toFixed(0)} · Comfort ${rec.comfort_games}g`}
-      onClick={() => invoke("pick_champion", { championId: rec.champion_id })}
-    >
-      <div className="cs-rec-card-head">
-        <ChampionIcon championId={rec.champion_id} size={36} />
-        <div className="cs-rec-card-meta">
-          <ChampionNameLabel championId={rec.champion_id} fallback="..." />
-          <div className="cs-rec-card-score">
-            <span className={`cs-rec-tier tier-${rec.tier}`}>{rec.tier}</span>
-            <span className="cs-rec-score-num">{rec.final_score}</span>
-          </div>
-        </div>
-      </div>
-      <div className="cs-rec-card-foot">
-        <span className={`cs-rec-cat cat-${rec.category}`}>{rec.category}</span>
-        {rec.reasons.map((reason, i) => (
-          <ReasonChip key={i} reason={reason} />
-        ))}
-      </div>
-    </button>
-  );
 }
 
 // --- Daily Summary ---
@@ -5229,9 +4924,9 @@ function BanCard({ ban }: { ban: BanSuggestion }) {
       <ChampionIcon championId={ban.champion_id} size={36} />
       <span className="ban-info">
         <span className="ban-name">{info?.name || "..."}</span>
-        <span className="ban-stats">{(ban.win_rate * 100).toFixed(1)}% WR · {(ban.pick_rate * 100).toFixed(1)}% PR</span>
+        <span className="ban-stats">{(ban.win_rate * 100).toFixed(1)}% vitória · {(ban.pick_rate * 100).toFixed(1)}% uso</span>
       </span>
-      <span className="ban-threat">Ban</span>
+      <span className="ban-threat">Banir</span>
     </button>
   );
 }
@@ -6589,16 +6284,16 @@ function OverlayApp() {
     <div className="overlay">
       {/* Header: ally kills + game time + gold diff + enemy kills */}
       <div className="ov-card ov-header">
-        <span className="ov-score ov-score-ally">{allyKills}<span className="ov-score-label">kills</span></span>
+        <span className="ov-score ov-score-ally">{allyKills}<span className="ov-score-label">abates</span></span>
         <div className="ov-center">
           <span className="ov-center-top">
             {ld && <span className="ov-timer">{formatGameTime(ld.game_time)}</span>}
           </span>
           <span className={`ov-total-diff ${totalDiff > 200 ? "is-up" : totalDiff < -200 ? "is-down" : ""}`}>
-            {totalDiff > 0 ? "+" : totalDiff < 0 ? "−" : "±"}{Math.abs(Math.round(totalDiff)).toLocaleString()} gold
+            {totalDiff > 0 ? "+" : totalDiff < 0 ? "−" : "±"}{Math.abs(Math.round(totalDiff)).toLocaleString("pt-BR")} ouro
           </span>
         </div>
-        <span className="ov-score ov-score-enemy">{enemyKills}<span className="ov-score-label">kills</span></span>
+        <span className="ov-score ov-score-enemy">{enemyKills}<span className="ov-score-label">abates</span></span>
       </div>
 
       {/* Lane matchups */}
@@ -6610,15 +6305,15 @@ function OverlayApp() {
                 <ChampionIcon championId={m.ally.champion_id} size={30} />
                 {m.ally.live && <span className="ov-champ-lvl">{m.ally.live.level}</span>}
               </div>
-              <span className="ov-lane-gold">{Math.round(m.allyGold).toLocaleString()}</span>
+              <span className="ov-lane-gold">{Math.round(m.allyGold).toLocaleString("pt-BR")}</span>
             </div>
             <div className="ov-lane-center">
               <span className={`ov-lane-diff ${m.diff > 200 ? "is-up" : m.diff < -200 ? "is-down" : ""}`}>
-                {m.diff > 0 ? "+" : m.diff < 0 ? "−" : "±"}{Math.abs(Math.round(m.diff)).toLocaleString()}
+                {m.diff > 0 ? "+" : m.diff < 0 ? "−" : "±"}{Math.abs(Math.round(m.diff)).toLocaleString("pt-BR")}
               </span>
             </div>
             <div className="ov-lane-player ov-lane-enemy">
-              <span className="ov-lane-gold">{Math.round(m.enemyGold).toLocaleString()}</span>
+              <span className="ov-lane-gold">{Math.round(m.enemyGold).toLocaleString("pt-BR")}</span>
               <div className="ov-champ">
                 {m.enemy.live && <span className="ov-champ-lvl">{m.enemy.live.level}</span>}
                 <ChampionIcon championId={m.enemy.champion_id} size={30} />
@@ -6635,7 +6330,7 @@ function OverlayApp() {
             <span key={`dead_${d.key}`} className="ov-dead-tag">
               <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M9 21h6M10 11h.01M14 11h.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
               <span className="ov-dead-pos">{d.pos}</span>
-              <span className="ov-dead-label">dead</span>
+              <span className="ov-dead-label">morto</span>
               <span className="ov-dead-dur">{d.remaining}s</span>
             </span>
           ))}

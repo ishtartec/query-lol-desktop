@@ -69,13 +69,16 @@ const fn rgb(hex: u32, a: f32) -> D2D1_COLOR_F {
         a,
     }
 }
-const CARD: D2D1_COLOR_F = rgb(0x0A0E13, 0.82);
-const LINE: D2D1_COLOR_F = rgb(0xE8E4DE, 0.12);
-const MINE: D2D1_COLOR_F = rgb(0xE8E4DE, 0.09);
+/// Glass: clear enough to follow the game through it. Blurring what is
+/// behind would look nicer but hide whoever walks under the panel, so the
+/// text carries its own shadow instead of leaning on a dark card.
+const GLASS: D2D1_COLOR_F = rgb(0x0A0E13, 0.26);
+const SHEEN: D2D1_COLOR_F = rgb(0xFFFFFF, 0.10);
+const LINE: D2D1_COLOR_F = rgb(0xFFFFFF, 0.14);
 const TEXT: D2D1_COLOR_F = rgb(0xF2EFEA, 1.0);
-const MUTED: D2D1_COLOR_F = rgb(0x9AA3AE, 1.0);
-const UP: D2D1_COLOR_F = rgb(0x3FCF85, 1.0);
-const DOWN: D2D1_COLOR_F = rgb(0xF06B7E, 1.0);
+const MUTED: D2D1_COLOR_F = rgb(0xC3CAD3, 1.0);
+const UP: D2D1_COLOR_F = rgb(0x5BE39B, 1.0);
+const DOWN: D2D1_COLOR_F = rgb(0xFF8896, 1.0);
 const GOLD: D2D1_COLOR_F = rgb(0xE3B75B, 1.0);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,13 +134,37 @@ impl Gfx {
             Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
             Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
         });
-        let Ok(brush) = self.target.CreateSolidColorBrush(&color, None) else { return };
         let text: Vec<u16> = s.encode_utf16().collect();
-        self.target.DrawText(&text, format, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        let draw = |dx: f32, dy: f32, color: D2D1_COLOR_F| {
+            let Ok(brush) = self.target.CreateSolidColorBrush(&color, None) else { return };
+            let r = D2D_RECT_F { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+            self.target.DrawText(&text, format, &r, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        };
+        // A soft dark halo keeps it readable over snow, fire or a teamfight.
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 2.0)] {
+            draw(dx, dy, rgb(0x05080C, 0.42 * color.a));
+        }
+        draw(0.0, 0.0, color);
     }
 
     unsafe fn fill(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
         let Ok(brush) = self.target.CreateSolidColorBrush(&color, None) else { return };
+        self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush);
+    }
+
+    /// A sheet of clear glass: a light tint, brighter towards the top.
+    unsafe fn glass(&self, r: D2D_RECT_F, radius: f32) {
+        self.fill(r, radius, GLASS);
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: SHEEN },
+            D2D1_GRADIENT_STOP { position: 1.0, color: rgb(0xFFFFFF, 0.0) },
+        ];
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: windows_numerics::Vector2 { X: r.left, Y: r.top },
+            endPoint: windows_numerics::Vector2 { X: r.left + (r.right - r.left) * 0.35, Y: r.top + (r.bottom - r.top) * 0.6 },
+        };
+        let Ok(stops) = self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let Ok(brush) = self.target.CreateLinearGradientBrush(&line, None, &stops) else { return };
         self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush);
     }
 
@@ -271,18 +298,17 @@ fn panel_height(lanes: usize) -> f32 {
 unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, k: f32, editing: bool) {
     let r = |x: f32, y: f32, w: f32, h: f32| rect(x * k, y * k, w * k, h * k);
     let card = r(0.0, 0.0, PANEL_W, panel_height(v.lanes.len()));
-    g.fill(card, 10.0 * k, CARD);
-    g.outline(card, 10.0 * k, if editing { 2.0 } else { 1.0 }, if editing { GOLD } else { LINE });
+    g.glass(card, 16.0 * k);
 
-    let title = if editing { "DRAG TO MOVE".to_string() }
-        else if v.bench.is_some() { format!("YOU / {} AVERAGE", v.tier) }
-        else { "YOU".to_string() };
+    let title = if editing { "ARRASTE PARA MOVER".to_string() }
+        else if v.bench.is_some() { format!("VOCÊ / MÉDIA {}", hud::tier_name(&v.tier)) }
+        else { "VOCÊ".to_string() };
     g.text(&title, r(12.0, 7.0, PANEL_W - 24.0, 18.0), 10.5 * k, true, Align::Left, MUTED);
 
     let rows = [
-        ("CSM", format!("{:.1}", v.cs_min), v.bench.map(|b| (v.cs_min >= b.cs_min, format!("{:.1}", b.cs_min)))),
+        ("CSM", hud::decimal(v.cs_min), v.bench.map(|b| (v.cs_min >= b.cs_min, hud::decimal(b.cs_min)))),
         ("GPM", format!("~{:.0}", v.gold_min), v.bench.map(|b| (v.gold_min >= b.gold_min, format!("{:.0}", b.gold_min)))),
-        ("KDA", format!("{:.1}", v.kda), v.bench.map(|b| (v.kda >= b.kda, format!("{:.1}", b.kda)))),
+        ("KDA", hud::decimal(v.kda), v.bench.map(|b| (v.kda >= b.kda, hud::decimal(b.kda)))),
     ];
     for (i, (label, value, bench)) in rows.iter().enumerate() {
         let y = 27.0 + 21.0 * i as f32;
@@ -297,21 +323,22 @@ unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, k: f32, editing: bool
 
     g.fill(r(12.0, HEAD_H - 1.0, PANEL_W - 24.0, 1.0), 0.0, LINE);
     let total: f64 = v.lanes.iter().map(|l| l.ally_gold - l.enemy_gold).sum();
-    g.text("GOLD IN ITEMS", r(12.0, HEAD_H + 4.0, 120.0, 18.0), 10.5 * k, true, Align::Left, MUTED);
+    g.text("OURO EM ITENS", r(12.0, HEAD_H + 4.0, 120.0, 18.0), 10.5 * k, true, Align::Left, MUTED);
     g.text(&signed(total), r(120.0, HEAD_H + 4.0, PANEL_W - 132.0, 18.0), 11.5 * k, true, Align::Right, tone(total));
 
     let icon = (21.0 * k).round() as u32;
     for (i, lane) in v.lanes.iter().enumerate() {
         let y = HEAD_H + 26.0 + LANE_H * i as f32;
-        if lane.mine { g.fill(r(6.0, y, PANEL_W - 12.0, LANE_H), 6.0 * k, MINE); }
+        // Your lane stands out by being the bright one, not by a box.
+        let soft = |c: D2D1_COLOR_F| if lane.mine { c } else { D2D1_COLOR_F { a: 0.72, ..c } };
         let icons = icons.lock().unwrap();
         g.icon(lane.ally, icons.get(&lane.ally), 12.0 * k, (y + 3.0) * k, icon);
         g.icon(lane.enemy, icons.get(&lane.enemy), (PANEL_W - 33.0) * k, (y + 3.0) * k, icon);
         drop(icons);
         let diff = lane.ally_gold - lane.enemy_gold;
-        g.text(&hud::thousands(lane.ally_gold), r(39.0, y, 48.0, LANE_H), 12.0 * k, false, Align::Left, TEXT);
-        g.text(&signed(diff), r(84.0, y, PANEL_W - 168.0, LANE_H), 12.5 * k, true, Align::Center, tone(diff));
-        g.text(&hud::thousands(lane.enemy_gold), r(PANEL_W - 87.0, y, 48.0, LANE_H), 12.0 * k, false, Align::Right, TEXT);
+        g.text(&hud::thousands(lane.ally_gold), r(39.0, y, 48.0, LANE_H), 12.0 * k, lane.mine, Align::Left, soft(TEXT));
+        g.text(&signed(diff), r(84.0, y, PANEL_W - 168.0, LANE_H), if lane.mine { 14.0 } else { 12.5 } * k, true, Align::Center, soft(tone(diff)));
+        g.text(&hud::thousands(lane.enemy_gold), r(PANEL_W - 87.0, y, 48.0, LANE_H), 12.0 * k, lane.mine, Align::Right, soft(TEXT));
     }
 }
 
@@ -368,11 +395,11 @@ const HINT_H: f32 = 74.0;
 unsafe fn draw_hint(g: &mut Gfx, height: f32) {
     let top = height - HINT_H - 1.0;
     let card = rect(0.0, top, HINT_W, HINT_H);
-    g.fill(card, 8.0, CARD);
-    g.outline(card, 8.0, 1.0, LINE);
-    for (i, line) in ["Hold TAB and drag the boxes onto the enemy spells",
-        "1 moves all  ·  2 second spell  ·  3 row spacing  ·  4 size",
-        "Right-click any box to save"].iter().enumerate() {
+    g.fill(card, 14.0, rgb(0x0A0E13, 0.45));
+    g.glass(card, 14.0);
+    for (i, line) in ["Segure TAB e arraste as caixas até as spells inimigas",
+        "1 move tudo  ·  2 segunda spell  ·  3 linhas  ·  4 tamanho",
+        "Clique com o botão direito numa caixa para salvar"].iter().enumerate() {
         g.text(line, rect(10.0, top + 7.0 + 20.0 * i as f32, HINT_W - 20.0, 20.0), 12.0, false, Align::Left, if i == 2 { GOLD } else { TEXT });
     }
 }
@@ -561,8 +588,8 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                         g.text(n, r, size * 0.6, true, Align::Center, GOLD);
                     } else if let Some(time) = cell {
                         // Any alpha above zero makes the pixel clickable.
-                        g.fill(r, 3.0, rgb(0x0A0E13, if time.is_some() { 0.80 } else { 0.02 }));
-                        g.outline(r, 3.0, 1.0, if time.is_some() { DOWN } else { rgb(0xE3B75B, 0.55) });
+                        // Ready spells get nothing drawn on them.
+                        g.fill(r, size * 0.22, rgb(0x0A0E13, if time.is_some() { 0.62 } else { 0.01 }));
                         if let Some(time) = time { g.text(time, r, size * 0.42, true, Align::Center, TEXT); }
                     }
                 }

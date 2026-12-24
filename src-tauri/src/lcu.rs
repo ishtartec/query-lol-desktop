@@ -553,6 +553,30 @@ pub async fn get_end_of_game_stats(creds: &LcuCredentials) -> Result<PostGameSta
     Ok(PostGameStats { teams, game_duration_secs, game_id, gold_timeline: vec![], death_events: vec![], mistakes: vec![] })
 }
 
+async fn get_json(creds: &LcuCredentials, path: &str) -> Result<serde_json::Value, String> {
+    lcu_client().get(lcu_url(creds, path))
+        .header("Authorization", auth_header(&creds.password))
+        .send().await.and_then(|r| r.error_for_status())
+        .map_err(|e| format!("{path}: {e}"))?
+        .json().await
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+/// The player's mastery on every champion they have played.
+pub async fn get_mastery(creds: &LcuCredentials) -> Result<std::collections::HashMap<i64, crate::advisor::Mastery>, String> {
+    let raw = get_json(creds, "/lol-champion-mastery/v1/local-player/champion-mastery").await?;
+    Ok(raw.as_array().into_iter().flatten().filter_map(|m| Some((
+        m["championId"].as_i64()?,
+        crate::advisor::Mastery { level: m["championLevel"].as_i64().unwrap_or(0), points: m["championPoints"].as_i64()? },
+    ))).collect())
+}
+
+/// Champions the player owns or has in the free rotation.
+pub async fn get_pickable_champions(creds: &LcuCredentials) -> Result<std::collections::HashSet<i64>, String> {
+    let raw = get_json(creds, "/lol-champ-select/v1/pickable-champion-ids").await?;
+    Ok(raw.as_array().into_iter().flatten().filter_map(|v| v.as_i64()).collect())
+}
+
 /// Hover a champion for the current pick or ban. Never locks it in: Riot's
 /// policy rules out taking actions on the player's behalf, so the player
 /// confirms in the client.
@@ -633,6 +657,7 @@ pub fn extract_draft_state(session: &ChampSelectSession) -> DraftState {
             champion_id: champ_id,
             position: p.assigned_position.clone().unwrap_or_default().to_lowercase(),
             is_local: p.cell_id == my_cell,
+            position_estimated: false,
         }
     }).collect();
 
@@ -646,6 +671,7 @@ pub fn extract_draft_state(session: &ChampSelectSession) -> DraftState {
             champion_id: champ_id,
             position: p.assigned_position.clone().unwrap_or_default().to_lowercase(),
             is_local: false,
+            position_estimated: false,
         }
     }).collect();
 

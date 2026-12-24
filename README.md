@@ -68,7 +68,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Manual "Apply" button when auto-apply is disabled
 
 ### Champion Select — Drafting Intelligence
-- **Pick recommendations** — scrollable carousel of suggested champions scored 0-100, factoring in enemy counters, ally synergies, and meta strength
+- **Pick advisor** — says when a champion you know struggles into your lane opponent and which other one of yours does better, next to the best counters and the strongest picks of the patch. Uses your client mastery and recent games, the matchup win rate (blended with each champion's average when there are few games), and what your team is missing. Only lists champions you can pick. Before the enemy laner shows up it works against the most common ones; enemy lanes the client hides are estimated from where each champion is usually played
 - **Ban suggestions** — top ban candidates for your position with win rate and pick rate, one-click ban
 - **Matchup win rates** — per-enemy win rate badges (green = favorable, red = unfavorable). Falls back to a curve-based estimate (italic, dashed border, `~XX%`) when OP.GG has no per-matchup data
 - **Team composition callouts** — analyzes your team's traits (engage / frontline / peel / scaling / burst) and surfaces strengths and gaps as color-coded callouts
