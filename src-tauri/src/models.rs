@@ -545,6 +545,15 @@ pub struct BuildAlternatives {
     /// their pick rate, so situational advice only names items it buys.
     #[serde(default)]
     pub item_pool: Vec<PoolItem>,
+    /// Every core the source lists, most played first.
+    #[serde(default)]
+    pub core_paths: Vec<CorePath>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CorePath {
+    pub ids: Vec<i64>,
+    pub games: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -746,6 +755,28 @@ pub struct LiveGameState {
     pub recommended_build: Option<ChampionBuild>,
     #[serde(default)]
     pub recommended_alternatives: Option<BuildAlternatives>,
+    /// Average KDA on the player's champion and lane.
+    #[serde(default)]
+    pub champion_kda: Option<ChampionKda>,
+    /// The player's whole build, bought and to buy, worked out on every poll.
+    #[serde(default)]
+    pub build_plan: Vec<BuildStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildStep {
+    pub id: i64,
+    pub owned: bool,
+    /// Gold still missing. Only on the next one to buy.
+    pub missing: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChampionKda {
+    /// The rank it was asked for.
+    pub tier: String,
+    /// None when there are too few games.
+    pub kda: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -786,6 +817,8 @@ pub struct Cooldown {
     /// With what the game does not show: the Cosmic Insight rune and the top
     /// lane quest. The same as `full` when the player cannot have them.
     pub earliest: f64,
+    /// With the rune for sure; None for players without its tree.
+    pub with_rune: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

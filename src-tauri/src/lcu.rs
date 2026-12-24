@@ -256,10 +256,22 @@ mod tests {
     }
 
     #[test]
+    fn objectives_count_for_killers_and_assisters() {
+        let raw = json!({ "events": { "Events": [
+            { "EventName": "TurretKilled", "KillerName": "Ana", "Assisters": [] },
+            { "EventName": "TurretKilled", "KillerName": "Minion_T100L1", "Assisters": ["ana"] },
+            { "EventName": "HordeKill", "KillerName": "Bia", "Assisters": ["Ana"] },
+            { "EventName": "ChampionKill", "KillerName": "Ana", "Assisters": [] },
+            { "EventName": "DragonKill", "KillerName": "Bia", "Assisters": [] },
+        ] } });
+        assert_eq!(objective_takedowns(&raw, "Ana"), (2, 1));
+    }
+
+    #[test]
     fn bots_join_their_side_once() {
         let mut live = LiveGameState {
             queue_id: 0, queue_name: String::new(), allies: vec![], enemies: vec![],
-            live_data: None, recommended_build: None, recommended_alternatives: None,
+            live_data: None, recommended_build: None, recommended_alternatives: None, champion_kda: None, build_plan: vec![],
         };
         // The same champion on both sides, polled twice.
         for cs in [1, 7] {
@@ -2008,7 +2020,7 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
     }
 
     info!("Live game: {} allies, {} enemies with ranks", allies.len(), enemies.len());
-    Ok(LiveGameState { queue_id, queue_name, allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None })
+    Ok(LiveGameState { queue_id, queue_name, allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None, champion_kda: None, build_plan: vec![] })
 }
 
 // ============================================================
@@ -2194,7 +2206,11 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
             // Only the trees are reported for other players, not the runes.
             let inspiration = ["primaryRuneTree", "secondaryRuneTree"].iter()
                 .any(|tree| p["runes"][*tree]["id"].as_i64() == Some(8300));
-            let spell_cooldowns = [s1, s2].map(|spell| crate::hud::spell_cooldown(spell, level, &items, inspiration, position == "TOP", game_time));
+            let quest = if position == "TOP" {
+                let (turrets, epics) = objective_takedowns(&raw, &name);
+                crate::hud::top_quest(game_time, level, cs, kills + assists, turrets, epics)
+            } else { crate::hud::Quest::No };
+            let spell_cooldowns = [s1, s2].map(|spell| crate::hud::spell_cooldown(spell, level, &items, inspiration, quest, game_time));
 
             let stats = LivePlayerStats {
                 slot,
@@ -2379,6 +2395,21 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
 
 /// Normalises a player name from the Live Client API for lookups: events
 /// may carry "Name#TAG" where `allPlayers` has the bare game name.
+/// Turrets and epic monsters a player took part in, from the event feed.
+fn objective_takedowns(raw: &serde_json::Value, name: &str) -> (i64, i64) {
+    let is_them = |v: &serde_json::Value| v.as_str().is_some_and(|n| name_key(n) == name_key(name));
+    let (mut turrets, mut epics) = (0, 0);
+    for ev in raw["events"]["Events"].as_array().into_iter().flatten() {
+        if !is_them(&ev["KillerName"]) && !ev["Assisters"].as_array().is_some_and(|a| a.iter().any(is_them)) { continue; }
+        match ev["EventName"].as_str().unwrap_or("") {
+            "TurretKilled" => turrets += 1,
+            "DragonKill" | "BaronKill" | "HeraldKill" | "RiftHeraldKill" | "HordeKill" | "AtakhanKill" => epics += 1,
+            _ => {}
+        }
+    }
+    (turrets, epics)
+}
+
 fn name_key(name: &str) -> String {
     name.split('#').next().unwrap_or(name).trim().to_lowercase()
 }

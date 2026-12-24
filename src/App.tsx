@@ -185,6 +185,8 @@ interface LiveGameState {
   live_data: LiveGameData | null;
   recommended_build: ChampionBuild | null;
   recommended_alternatives: BuildAlternatives | null;
+  /** Whole build in buying order: it follows the bag and the enemies. */
+  build_plan?: { id: number; owned: boolean; missing: number | null }[];
 }
 
 interface SmurfAnalysis {
@@ -1515,53 +1517,29 @@ function getItemData(id: number): ItemData | null {
 
 // --- Build sequence helper ---
 type BuildSlotState = "owned" | "next" | "future";
-type BuildSlotCategory = "starter" | "boots" | "core";
 interface BuildSlot {
   id: number;
   name: string;
   goldCost: number;
   state: BuildSlotState;
-  category: BuildSlotCategory;
   progressPct?: number;  // 0-100 when state === "next"
   goldNeeded?: number;   // remaining gold when state === "next"
 }
 
-// Builds the ordered display sequence: boots + core items (up to 4).
-// Starter is omitted — it's a transient phase-0 buy. Boots[0] is treated as
-// the typical primary boot pick. Core items keep OP.GG order.
-function computeBuildSequence(
-  build: ChampionBuild | null | undefined,
-  ownedItems: number[],
-  currentGold: number,
-): BuildSlot[] {
-  if (!build) return [];
-  const slots: { id: number; category: BuildSlotCategory }[] = [];
-  if (build.boots[0]) slots.push({ id: build.boots[0], category: "boots" });
-  for (const id of build.core_items.slice(0, 4)) {
-    slots.push({ id, category: "core" });
-  }
-  const owned = new Set(ownedItems);
-  let nextAssigned = false;
-  return slots.map(s => {
-    const item = getItemData(s.id);
-    const name = item?.name ?? "";
+// The build plan the backend works out, dressed for display.
+function planSlots(game: LiveGameState): BuildSlot[] {
+  return (game.build_plan ?? []).map(step => {
+    const item = getItemData(step.id);
     const goldCost = item?.gold ?? 0;
-    let state: BuildSlotState;
-    if (owned.has(s.id)) {
-      state = "owned";
-    } else if (!nextAssigned) {
-      state = "next";
-      nextAssigned = true;
-    } else {
-      state = "future";
+    const slot: BuildSlot = {
+      id: step.id, name: item?.name ?? "", goldCost,
+      state: step.owned ? "owned" : step.missing != null ? "next" : "future",
+    };
+    if (step.missing != null && goldCost > 0) {
+      slot.goldNeeded = step.missing;
+      slot.progressPct = Math.max(0, Math.min(100, Math.round((1 - step.missing / goldCost) * 100)));
     }
-    const out: BuildSlot = { id: s.id, name, goldCost, state, category: s.category };
-    if (state === "next" && goldCost > 0) {
-      const need = Math.max(0, goldCost - currentGold);
-      out.goldNeeded = Math.ceil(need);
-      out.progressPct = Math.min(100, Math.round((currentGold / goldCost) * 100));
-    }
-    return out;
+    return slot;
   });
 }
 
@@ -2183,7 +2161,7 @@ function BuildSequencePanel({ slots, nextSlot, currentGold, threat, antiShield, 
       </div>
       <div className="bs-strip">
         {slots.map((slot, i) => (
-          <div key={slot.id + "_" + i} className={`bs-slot bs-slot-${slot.state} bs-slot-${slot.category}`}>
+          <div key={slot.id + "_" + i} className={`bs-slot bs-slot-${slot.state}`}>
             <div className="bs-icon-wrap">
               <img src={itemIconUrl(slot.id)} alt={slot.name} className="bs-icon" />
               {slot.state === "owned" && <span className="bs-check"><CheckIcon size={10} /></span>}
@@ -4768,7 +4746,7 @@ function LiveGameView({ game, onViewPlayer, recording, hudHidden }: { game: Live
   const build = game.recommended_build;
 
   // Build the full recommended sequence for local player
-  const buildSlots = localLive ? computeBuildSequence(build, localLive.items, localLive.current_gold) : [];
+  const buildSlots = localLive ? planSlots(game) : [];
   const nextSlot = buildSlots.find(s => s.state === "next");
 
   // Threat-response suggestion (situational defensive item)
@@ -5035,7 +5013,7 @@ const POS_ORDER: Record<string, number> = {
 };
 
 // --- Elo Benchmarks (per tier, averaged across roles) ---
-// Source: community analytics averages for ranked solo queue
+// CS, gold and KDA: averages of 20,793 ranked solo games (senseos.gg, 26.20-26.21)
 const ELO_BENCHMARKS: Record<string, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = gameData.tiers;
 
 // Role multipliers applied on top of the tier benchmark. The tier values above
@@ -6085,22 +6063,12 @@ function OverlayApp() {
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     });
-    if (!me?.live || !game.recommended_build) return;
-    const owned = new Set(me.live.items);
-    const targets = [...game.recommended_build.boots.slice(0, 1), ...game.recommended_build.core_items].filter(id => !owned.has(id));
-    for (const id of targets) {
-      const item = getItemData(id);
-      if (item && item.gold > 0 && item.gold < 4500) {
-        const need = item.gold - me.live.current_gold;
-        if (need <= 0) {
-          const gameTime = ld.game_time;
-          if (gameTime - recallTtsCd.current >= 90) {
-            recallTtsCd.current = gameTime;
-            invoke("speak", { text: `Recall ready, ${item.name}` }).catch(() => {});
-          }
-        }
-        break;
-      }
+    const next = game.build_plan?.find(step => step.missing != null);
+    if (!me?.live || next?.missing !== 0) return;
+    const item = getItemData(next.id);
+    if (item && ld.game_time - recallTtsCd.current >= 90) {
+      recallTtsCd.current = ld.game_time;
+      invoke("speak", { text: `Recall ready, ${item.name}` }).catch(() => {});
     }
   }, [state]);
 
@@ -6224,23 +6192,16 @@ function OverlayApp() {
 
   // --- Recall optimizer (computed values, no hooks) ---
   const recall: { item: string; gold: number; affordable: boolean } | null = (() => {
-    if (!me?.live || !game.recommended_build || (state.hud_supported && state.hud.panel && state.hud.items)) return null;
-    const owned = new Set(me.live.items);
-    const targets = [...game.recommended_build.boots.slice(0, 1), ...game.recommended_build.core_items].filter(id => !owned.has(id));
-    for (const id of targets) {
-      const item = getItemData(id);
-      if (item && item.gold > 0 && item.gold < 4500) {
-        const need = item.gold - me.live.current_gold;
-        return { item: item.name, gold: Math.ceil(need), affordable: need <= 0 };
-      }
-    }
-    return null;
+    const next = game.build_plan?.find(step => step.missing != null);
+    if (!me?.live || !next || next.missing == null || (state.hud_supported && state.hud.panel && state.hud.items)) return null;
+    const item = getItemData(next.id);
+    return item ? { item: item.name, gold: next.missing, affordable: next.missing === 0 } : null;
   })();
 
   // --- Build sequence strip (overlay) ---
   // The native panel already has the score, the lanes and the next item.
   const native = state.hud_supported && state.hud.panel;
-  const ovBuildSlots = me?.live && !(native && state.hud.items) ? computeBuildSequence(game.recommended_build, me.live.items, me.live.current_gold) : [];
+  const ovBuildSlots = me?.live && !(native && state.hud.items) ? planSlots(game) : [];
 
   // --- Threat-response suggestion (overlay) ---
   const ovThreat = (me?.live && ld)

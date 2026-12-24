@@ -425,7 +425,7 @@ unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, cfg: &HudConfig, k: f
         g.fill(r(PAD, y + 4.0, inner, 1.0), 0.0, LINE);
         y += 6.0;
         g.text("PRÓXIMO ITEM", r(PAD, y, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
-        let need = v.items.iter().find_map(|(_, step)| if let hud::Step::Next(need) = step { Some(*need) } else { None });
+        let need = v.items.iter().find_map(|step| step.missing);
         let (text, color) = match need {
             Some(n) if n > 0.0 => (format!("faltam {}", hud::thousands(n)), GOLD),
             Some(_) => ("pode comprar".to_string(), UP),
@@ -435,12 +435,12 @@ unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, cfg: &HudConfig, k: f
         y += TITLE_H;
         let size = (ITEM * k).round() as u32;
         let step_x = (inner - ITEM) / 5.0;
-        for (i, (id, step)) in v.items.iter().enumerate() {
-            let alpha = match step { hud::Step::Owned => 0.35, hud::Step::Next(_) => 1.0, hud::Step::Later => 0.7 };
+        for (i, step) in v.items.iter().enumerate() {
+            let alpha = if step.owned { 0.35 } else if step.missing.is_some() { 1.0 } else { 0.7 };
             let icons = icons.lock().unwrap();
-            g.icon(-id, icons.get(&-id), (PAD + step_x * i as f32) * k, y * k, size, alpha);
+            g.icon(-step.id, icons.get(&-step.id), (PAD + step_x * i as f32) * k, y * k, size, alpha);
             drop(icons);
-            if matches!(step, hud::Step::Next(_)) {
+            if step.missing.is_some() {
                 g.fill(r(PAD + step_x * i as f32 + 4.0, y + ITEM + 2.0, ITEM - 8.0, 2.0), 1.0 * k, GOLD);
             }
         }
@@ -710,7 +710,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
             match &view {
                 Some(v) => {
                     timers.sync(v.now());
-                    for id in v.lanes.iter().flat_map(|l| [l.ally, l.enemy]).filter(|id| *id > 0).chain(v.items.iter().map(|(id, _)| -id)).chain([rank_id(&v.tier)]) {
+                    for id in v.lanes.iter().flat_map(|l| [l.ally, l.enemy]).filter(|id| *id > 0).chain(v.items.iter().map(|step| -step.id)).chain([rank_id(&v.tier)]) {
                         if requested.insert(id) { download_icon(&icons, id); }
                     }
                 }

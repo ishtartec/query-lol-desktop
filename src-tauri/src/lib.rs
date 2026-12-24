@@ -630,6 +630,7 @@ async fn poll_loop(
     // Re-fetches of an incomplete live-game roster, and when the last ran.
     let mut roster_refetches: u32 = 0;
     let mut build_tried: Option<std::time::Instant> = None;
+    let mut kda_tried: Option<std::time::Instant> = None;
     let mut last_roster_refetch: Option<std::time::Instant> = None;
     // One notification per ready check; reset once the phase moves on, so a
     // declined check followed by a new one notifies again.
@@ -1040,6 +1041,7 @@ async fn poll_loop(
                         // Only the game changed: sending the whole state (match
                         // history included) every second cost far more.
                         Ok(_) => {
+                            live.build_plan = hud::build_plan(live, &my_name);
                             let _ = app_handle.emit("live-game-changed", &*live);
                         }
                         Err(e) => {
@@ -1059,7 +1061,22 @@ async fn poll_loop(
                 // Opened after champion select: there is no build to carry over.
                 let pick = if s.live_game.as_ref().is_some_and(|lg| lg.recommended_build.is_none()) { hud::my_pick(&s) } else { None };
                 let region = s.region.clone();
+                let tier = hud::compared_tier(&s);
+                let kda_pick = if s.live_game.as_ref().is_some_and(|lg| lg.champion_kda.as_ref().is_none_or(|k| k.tier != tier)) {
+                    hud::my_pick(&s).filter(|(_, lane)| *lane != "aram")
+                } else { None };
                 drop(s);
+                if let Some((champion_id, lane)) = kda_pick.filter(|_| kda_tried.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))) {
+                    kda_tried = Some(std::time::Instant::now());
+                    match opgg::fetch_champion_kda(champion_id, lane, &tier).await {
+                        Ok(kda) => {
+                            if let Some(lg) = state.lock().await.live_game.as_mut() {
+                                lg.champion_kda = Some(models::ChampionKda { tier, kda });
+                            }
+                        }
+                        Err(e) => log::warn!("No average KDA for the champion: {}", e),
+                    }
+                }
                 if let Some((champion_id, lane)) = pick.filter(|_| build_tried.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(20))) {
                     build_tried = Some(std::time::Instant::now());
                     match opgg::fetch_champion_data(&region, champion_id, lane).await {

@@ -28,7 +28,7 @@ Real-time recommended build, gold diff, and a full scoreboard with player ranks,
 ![Live game scoreboard and recommended build](docs/screenshots/live-game.png)
 
 ### In-Game Overlay (Windows)
-The panel on the right stays on during the game: your CS per minute, gold per minute and KDA against the average of a rank, the next items with the gold still missing, and the item gold of every lane. Holding TAB adds the level plan under it.
+The panel on the right stays on during the game: your CS per minute, gold per minute and KDA against the average of a rank at that minute of the game, the next items with the gold still missing (they follow what you already bought and whether the enemies deal more physical or magic damage), and the item gold of every lane. Holding TAB adds the level plan under it.
 
 ![The overlay over a game, next to the scoreboard](docs/screenshots/overlay-in-game.png)
 
@@ -141,7 +141,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
   - *"Place wards"* every 3 minutes if your vision score is <50% of target
   - *"Drake spawning in 30 seconds"* — once per spawn instance for Drake / Voidgrubs / Herald / Baron
 - **Live stats panel** (Windows) — always-on, click-through: CS/min, estimated gold/min and KDA against the average of your rank (or any rank you pick) for your role, the next items to buy with the gold still missing, and the item gold of every lane matchup. Drawn natively, without a webview
-- **Spell timers on the scoreboard** (Windows) — hold TAB and click an enemy spell to time it, right-click to cancel. Times count the enemy's boots and, for Teleport, their level; a "?" means the spell may be back that early if they have Cosmic Insight or, for a top laner's Teleport, the finished lane quest, which the game does not show. The click still reaches the game, so its own chat ping works. Line the boxes up once with Settings → On-screen layout → Place. The gear that shows on the left with TAB turns each part on or off without leaving the game. Needs the game in borderless mode
+- **Spell timers on the scoreboard** (Windows) — hold TAB and click an enemy spell to time it, right-click to cancel. Times count the enemy's boots and, for Teleport, their level; a "?" means the spell may already be back if they have Cosmic Insight or, for a top laner's Teleport, have just finished the lane quest, which the game does not show. Click again when they use a spell while only the "?" is left: that proves the rune, and their timers are exact for the rest of the match. The click still reaches the game, so its own chat ping works. Line the boxes up once with Settings → On-screen layout → Place. The gear that shows on the left with TAB turns each part on or off without leaving the game. Needs the game in borderless mode
 - **In-game overlay** — hold TAB to show a compact overlay with all the above plus lane gold diffs, objective timers, and a **5-level plan preview** (current level + next 4 with actions, advantage, and spike warnings). Borderless windowed mode, configurable position
 - **Player profiles** — click any player to view their match history in an overlay
 

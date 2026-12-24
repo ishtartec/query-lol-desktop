@@ -193,6 +193,20 @@ async fn fetch_tier_list_response(url: &str) -> Result<Arc<OpggTierListResponse>
     Err(last_err)
 }
 
+/// Average KDA of a champion in a lane at one rank, worldwide. None with too
+/// few games to mean anything.
+pub async fn fetch_champion_kda(champion_id: i64, position: &str, tier: &str) -> Result<Option<f64>, String> {
+    let url = format!("{}/global/champions/ranked/{}/{}?tier={}", OPGG_API_BASE, champion_id, position, tier.to_lowercase());
+    Ok(champion_kda(&fetch_json_with_retry(&url).await?, position))
+}
+
+fn champion_kda(raw: &serde_json::Value, position: &str) -> Option<f64> {
+    let lane = raw["data"]["summary"]["positions"].as_array()?.iter()
+        .find(|p| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(position)))?;
+    lane["stats"]["play"].as_i64().filter(|games| *games >= 200)?;
+    lane["stats"]["kda"].as_f64().filter(|kda| *kda > 0.0)
+}
+
 /// Fetch champion build, counters, and alternatives in a single API call.
 pub async fn fetch_champion_data(
     region: &str,
@@ -304,6 +318,7 @@ pub async fn fetch_champion_data(
         starter_items: starter_alts,
         boots: boots_alts,
         item_pool,
+        core_paths: data.data.core_items.iter().map(|c| CorePath { ids: c.ids.clone(), games: c.play }).collect(),
     };
 
     let counter_games = data.data.counters.iter()
