@@ -4,7 +4,9 @@ A desktop companion app for League of Legends that auto-configures optimal build
 
 Built with **Tauri** (Rust) + **React** (TypeScript). Lightweight (~15MB), no Overwolf, no Electron. Optionally records your games and lets you jump straight to every kill, death and objective.
 
-**🌐 Website:** https://ishtartec.github.io/query-lol-desktop/ · **⬇️ [Download latest release](https://github.com/ishtartec/query-lol-desktop/releases/latest)**
+**🌐 Website:** https://ishtartec.github.io/query-lol-desktop/ · **⬇️ [Download latest release](https://github.com/victorcarmo2003/query-lol-desktop/releases/latest)**
+
+> Fork of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) with a native in-game panel, enemy spell timers and a pick advisor.
 
 ---
 
@@ -24,6 +26,13 @@ The matchup phases over an 18-level grid vs your lane opponent — per-level adv
 Real-time recommended build, gold diff, and a full scoreboard with player ranks, OTP and win-streak labels.
 
 ![Live game scoreboard and recommended build](docs/screenshots/live-game.png)
+
+### In-Game Overlay (Windows)
+The panel on the right stays on during the game: your CS per minute, gold per minute and KDA against the average of a rank, the next items with the gold still missing, and the item gold of every lane. Holding TAB adds the level plan under it.
+
+![The overlay over a game, next to the scoreboard](docs/screenshots/overlay-in-game.png)
+
+<img src="docs/screenshots/overlay-panel.png" alt="Stats panel with rank average, next items and lane gold, above the level plan" width="380"> <img src="docs/screenshots/overlay-settings.png" alt="In-game settings with a switch per part and the rank to compare with" width="372">
 
 ### Post-Game Analysis
 The recording of the game you just played, ready to watch from your best moment, above the full scoreboard for both teams — damage, KP, CS, vision and gold per player, with the best in each team marked in gold, plus MVP and multikill badges.
@@ -171,7 +180,8 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Voice cues toggle (TTS audio alerts during the game)
 - Record games toggle (macOS and Windows)
 - Flash key (auto-detected from your recent games, or forced to D / F)
-- Overlay position selector (Off / Top-Left / Top-Right / Bottom-Left / Bottom-Right / Center)
+- Rank to compare your stats with (yours by default)
+- Overlay position selector (Off / Under the stats panel (Windows) / Top-Left / Top-Right / Bottom-Left / Bottom-Right / Center)
 - All settings persisted across sessions
 
 ### Auto-Update
@@ -182,7 +192,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 
 ## Download & Install
 
-Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available from the [Releases](../../releases/latest) page.
+Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available from the [Releases](../../releases/latest) page; a release may carry only one of them.
 
 ### Windows
 
@@ -205,7 +215,7 @@ Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available fro
 
 ### In-Game Overlay
 
-During a match, hold **TAB** to show a compact overlay with gold diff, enemy KDA/items/spells, and objective timers. The overlay position can be configured from the settings menu (gear icon) (Top-Left, Top-Right, Bottom-Left, Bottom-Right, Center, or Off). Requires **Borderless** display mode in League of Legends.
+During a match, hold **TAB** to show a compact overlay with gold diff, enemy KDA/items/spells, and objective timers. The overlay position can be configured from the settings menu (gear icon) (Under the stats panel on Windows, Top-Left, Top-Right, Bottom-Left, Bottom-Right, Center, or Off). Requires **Borderless** display mode in League of Legends.
 
 ---
 
