@@ -157,8 +157,8 @@
 .settings-group:last-child { border-bottom: none; }
 .settings-group .q-label { color: var(--text-muted); }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.settings-row-label { font-size: 13px; font-weight: 600; }
-.settings-row-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 4px; }
+.settings-row-label { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
+.settings-row-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); display: block; line-height: 1.4; }
 .rank-iron { color: #8a8a8a; background: rgba(138,138,138,0.12); }
 .rank-bronze { color: #b08d57; background: rgba(176,141,87,0.12); }
 .rank-silver { color: #a0b0c0; background: rgba(160,176,192,0.12); }
@@ -1538,7 +1538,7 @@
 
 /* ==== Daily Summary ==== */
 .daily-summary { display: flex; align-items: center; gap: 32px; padding: 16px 22px; margin-bottom: 16px; }
-.daily-title { width: 52px; flex-shrink: 0; }
+.daily-title { min-width: 52px; flex-shrink: 0; }
 .daily-stats { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; row-gap: 12px; }
 .daily-stat { display: flex; flex-direction: column; gap: 2px; }
 .daily-stat-value { font-size: 24px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--text-primary); }

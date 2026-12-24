@@ -49,7 +49,7 @@
 .q-select-btn {
   display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px 0 12px;
   border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface-sunken);
-  color: var(--text-primary); font: 600 12px Inter, -apple-system, sans-serif; cursor: pointer;
+  color: var(--text-primary); font: 600 12px Inter, -apple-system, sans-serif; cursor: pointer; white-space: nowrap;
   transition: border-color .15s ease;
 }
 .q-select-btn:hover { border-color: #3a4d63; }

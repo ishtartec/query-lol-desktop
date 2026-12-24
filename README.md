@@ -77,7 +77,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Manual "Apply" button when auto-apply is disabled
 
 ### Champion Select — Drafting Intelligence
-- **Pick advisor** — says when a champion you know struggles into your lane opponent and which other one of yours does better, next to the best counters and the strongest picks of the patch. Uses your client mastery and recent games, the matchup win rate (blended with each champion's average when there are few games), and what your team is missing. Only lists champions you can pick. Before the enemy laner shows up it works against the most common ones; enemy lanes the client hides are estimated from where each champion is usually played
+- **Pick advisor** — says when a champion you know struggles into your lane opponent and which other one of yours does better, next to the best counters and the strongest picks of the patch. Uses your client mastery and recent games, the matchup win rate (blended with each champion's average when there are few games), and what your team is missing. Numbers come from OP.GG at your own rank, worldwide. The headline is always one of your champions when you have any for the lane, and rare picks carried by specialists are discounted. Only lists champions you can pick. Before the enemy laner shows up it works against the most common ones; enemy lanes the client hides are estimated from where each champion is usually played
 - **Ban suggestions** — top ban candidates for your position with win rate and pick rate, one-click ban
 - **Matchup win rates** — per-enemy win rate badges (green = favorable, red = unfavorable). Falls back to a curve-based estimate (italic, dashed border, `~XX%`) when OP.GG has no per-matchup data
 - **Team composition callouts** — analyzes your team's traits (engage / frontline / peel / scaling / burst) and surfaces strengths and gaps as color-coded callouts
@@ -135,7 +135,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Recall optimizer** — checks your current gold against the next reachable item from your build. Shows `1300g Lost Chapter` or pulses gold with `B Lost Chapter` when you can afford it
 - **Wave state advisor** — during lane phase, recommends an action based on your CS diff vs lane opponent: *Push prio · roam* / *Push wave* / *Hold wave* / *Last-hit safe* / *Freeze cerca torre*
 - **Vision target advisor** — compares your ward score against the Gold-elo benchmark for your role (SUP 1.5/min, JNG 0.9/min, others 0.6/min). Soft red warning when you're <70% of target
-- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Uses macOS `say` (Samantha voice) or Windows SAPI (en-US). Toggle from the settings menu. Currently speaks:
+- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Spoken in the interface language with any voice installed in Windows, chosen in the settings menu with a button to hear it; or with a free human-sounding voice ([Piper](https://github.com/rhasspy/piper), offline, ~60 MB) the app downloads when you pick it; Portuguese and Spanish also have Alpha, a Japanese voice with a strong accent ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), recorded cues without names); in English when there is no voice for that language (macOS uses `say`). Currently speaks:
   - *"Caitlyn completed Wit's End"* when an enemy buys a ≥2500g item (60s cooldown per item)
   - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
   - *"Place wards"* every 3 minutes if your vision score is <50% of target
@@ -177,7 +177,8 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Region selector
 - Auto-apply toggle
 - Match found notification toggle (native notification when the ready check pops while QueryLoL is in the background; you still accept in the client)
-- Voice cues toggle (TTS audio alerts during the game)
+- Interface language: Portuguese, English, Spanish, French or German. Covers the app, the in-game panel and the voice cues
+- Voice cues toggle (TTS audio alerts during the game), and which voice reads them
 - Record games toggle (macOS and Windows)
 - Flash key (auto-detected from your recent games, or forced to D / F)
 - Rank to compare your stats with (yours by default)

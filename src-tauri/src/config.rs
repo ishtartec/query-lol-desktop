@@ -18,6 +18,12 @@ pub struct UserConfig {
     pub auto_apply: bool,
     #[serde(default)]
     pub tts_enabled: bool,
+    /// Voice chosen for the cues; empty takes the first of the language.
+    #[serde(default)]
+    pub tts_voice: String,
+    /// Interface language; empty until the first start picks one.
+    #[serde(default)]
+    pub language: String,
     #[serde(default)]
     pub record_games: bool,
     #[serde(default = "default_true")]

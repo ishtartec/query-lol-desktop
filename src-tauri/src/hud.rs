@@ -2,6 +2,7 @@
 //! shows, where things sit on screen, and the spell timers. No drawing here,
 //! so all of it can be tested without a window.
 
+use crate::i18n;
 use crate::models::{AppState, BuildAlternatives, ChampionBuild, ConnectionStatus, BuildStep, Cooldown, LiveGamePlayer, LiveGameState, MatchHistoryEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -542,12 +543,12 @@ pub fn my_pick(s: &AppState) -> Option<(i64, &'static str)> {
 }
 
 /// Ranks to pick from, lowest first, with their names on screen.
-pub const TIERS: [(&str, &str); 10] = [("IRON", "FERRO"), ("BRONZE", "BRONZE"), ("SILVER", "PRATA"), ("GOLD", "OURO"),
-    ("PLATINUM", "PLATINA"), ("EMERALD", "ESMERALDA"), ("DIAMOND", "DIAMANTE"), ("MASTER", "MESTRE"),
-    ("GRANDMASTER", "GRÃO-MESTRE"), ("CHALLENGER", "DESAFIANTE")];
+pub const TIERS: [(&str, i18n::Text); 10] = [("IRON", i18n::IRON), ("BRONZE", i18n::BRONZE), ("SILVER", i18n::SILVER), ("GOLD", i18n::GOLD),
+    ("PLATINUM", i18n::PLATINUM), ("EMERALD", i18n::EMERALD), ("DIAMOND", i18n::DIAMOND), ("MASTER", i18n::MASTER),
+    ("GRANDMASTER", i18n::GRANDMASTER), ("CHALLENGER", i18n::CHALLENGER)];
 
 pub fn tier_name(tier: &str) -> &'static str {
-    TIERS.iter().find(|(id, _)| *id == tier).map_or("MEU ELO", |(_, name)| name)
+    i18n::t(TIERS.iter().find(|(id, _)| *id == tier).map_or(i18n::MY_RANK, |(_, name)| *name))
 }
 
 /// The rank before or after this one; the player's own ("") sits between the ends.
@@ -677,9 +678,9 @@ pub fn clock(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// One decimal, Brazilian style.
+/// One decimal, the way the language writes it.
 pub fn decimal(value: f64) -> String {
-    format!("{value:.1}").replace('.', ",")
+    format!("{value:.1}").replace('.', &i18n::separators().0.to_string())
 }
 
 pub fn thousands(value: f64) -> String {
@@ -687,7 +688,7 @@ pub fn thousands(value: f64) -> String {
     let digits = n.abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 { out.push('.'); }
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(i18n::separators().1); }
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
@@ -945,9 +946,18 @@ mod tests {
     fn formats() {
         assert_eq!(clock(299.2), "5:00");
         assert_eq!(clock(61.0), "1:01");
+        // Only this test touches the language, which is shared.
+        i18n::set("pt");
         assert_eq!(thousands(12345.4), "12.345");
+        assert_eq!(decimal(7.25), "7,2");
+        assert_eq!(tier_name("GOLD"), "OURO");
         assert_eq!(thousands(950.0), "950");
         assert_eq!(thousands(-1200.0), "-1.200");
+        i18n::set("en");
+        assert_eq!(thousands(12345.4), "12,345");
+        assert_eq!(tier_name(""), "MY RANK");
+        i18n::set("xx");
+        assert_eq!(i18n::code(), "en");
     }
 
     #[test]

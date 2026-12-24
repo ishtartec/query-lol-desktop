@@ -6,6 +6,7 @@
 //! redrawn only when what they show changes.
 
 use crate::hud::{self, Handle, HudConfig, Timers, Vec2, View, ROWS};
+use crate::i18n;
 use crate::models::ConnectionStatus;
 use crate::SharedState;
 use std::cell::RefCell;
@@ -396,7 +397,7 @@ unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, cfg: &HudConfig, k: f
     g.glass(r(0.0, 0.0, PANEL_W, panel_height(v, cfg)), 12.0 * k);
 
     let mut y = 6.0;
-    g.text(if editing { "ARRASTE PARA MOVER" } else { "VOCÊ" }, r(PAD, y, inner, HEAD_H), 10.5 * k, true, Align::Left, MUTED);
+    g.text(i18n::t(if editing { i18n::DRAG_TO_MOVE } else { i18n::YOU }), r(PAD, y, inner, HEAD_H), 10.5 * k, true, Align::Left, MUTED);
     if v.bench.is_some() && !editing {
         let size = (30.0 * k).round() as u32;
         let id = rank_id(&v.tier);
@@ -424,12 +425,12 @@ unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, cfg: &HudConfig, k: f
     if shows_items(v, cfg) {
         g.fill(r(PAD, y + 4.0, inner, 1.0), 0.0, LINE);
         y += 6.0;
-        g.text("PRÓXIMO ITEM", r(PAD, y, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
+        g.text(i18n::t(i18n::NEXT_ITEM), r(PAD, y, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
         let need = v.items.iter().find_map(|step| step.missing);
         let (text, color) = match need {
-            Some(n) if n > 0.0 => (format!("faltam {}", hud::thousands(n)), GOLD),
-            Some(_) => ("pode comprar".to_string(), UP),
-            None => ("completo".to_string(), UP),
+            Some(n) if n > 0.0 => (i18n::t(i18n::MISSING).replace("{}", &hud::thousands(n)), GOLD),
+            Some(_) => (i18n::t(i18n::CAN_BUY).to_string(), UP),
+            None => (i18n::t(i18n::COMPLETE).to_string(), UP),
         };
         g.text(&text, r(PAD, y, inner, TITLE_H), 11.5 * k, true, Align::Right, color);
         y += TITLE_H;
@@ -451,7 +452,7 @@ unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, cfg: &HudConfig, k: f
         g.fill(r(PAD, y + 6.0, inner, 1.0), 0.0, LINE);
         y += 6.0;
         let total: f64 = v.lanes.iter().map(|l| l.ally_gold - l.enemy_gold).sum();
-        g.text("OURO EM ITENS", r(PAD, y + 2.0, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
+        g.text(i18n::t(i18n::ITEM_GOLD), r(PAD, y + 2.0, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
         g.text(&signed(total), r(PAD, y + 2.0, inner, TITLE_H), 12.0 * k, true, Align::Right, tone(total));
         y += TITLE_H;
         let icon = (17.0 * k).round() as u32;
@@ -480,9 +481,9 @@ const MENU_ROW: f32 = 27.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Row { Panel, Items, Gold, Spells, Tips, Tier, Place }
 
-const MENU: [(Row, &str); 7] = [(Row::Panel, "Painel da direita"), (Row::Items, "Itens recomendados"),
-    (Row::Gold, "Ouro por rota"), (Row::Spells, "Tempo das spells"), (Row::Tips, "Dicas no TAB"),
-    (Row::Tier, "Comparar com"), (Row::Place, "Posicionar na tela")];
+const MENU: [(Row, i18n::Text); 7] = [(Row::Panel, i18n::MENU_PANEL), (Row::Items, i18n::MENU_ITEMS),
+    (Row::Gold, i18n::MENU_GOLD), (Row::Spells, i18n::MENU_SPELLS), (Row::Tips, i18n::MENU_TIPS),
+    (Row::Tier, i18n::MENU_TIER), (Row::Place, i18n::MENU_PLACE)];
 
 fn menu_size(open: bool) -> (f32, f32) {
     if open { (MENU_W, GEAR + MENU_ROW * MENU.len() as f32 + 8.0) } else { (GEAR, GEAR) }
@@ -501,7 +502,7 @@ unsafe fn draw_menu(g: &mut Gfx, icons: &Icons, cfg: &HudConfig, tier: &str, k: 
     g.text("\u{2715}", r(width - GEAR, 0.0, GEAR, GEAR), 12.0 * k, true, Align::Center, MUTED);
     for (i, (row, label)) in MENU.iter().enumerate() {
         let y = GEAR + MENU_ROW * i as f32;
-        g.text(label, r(12.0, y, 150.0, MENU_ROW), 12.5 * k, false, Align::Left, TEXT);
+        g.text(i18n::t(*label), r(12.0, y, 150.0, MENU_ROW), 12.5 * k, false, Align::Left, TEXT);
         let on = match row {
             Row::Panel => cfg.panel, Row::Items => cfg.items, Row::Gold => cfg.gold, Row::Spells => cfg.spells, Row::Tips => cfg.tips,
             Row::Tier => {
@@ -594,10 +595,8 @@ unsafe fn draw_hint(g: &mut Gfx, height: f32) {
     let card = rect(0.0, top, HINT_W, HINT_H);
     g.fill(card, 14.0, rgb(0x0A0E13, 0.45));
     g.glass(card, 14.0);
-    for (i, line) in ["Segure TAB e arraste as caixas até as spells inimigas",
-        "1 move tudo  ·  2 segunda spell  ·  3 linhas  ·  4 tamanho",
-        "Clique com o botão direito numa caixa para salvar"].iter().enumerate() {
-        g.text(line, rect(10.0, top + 7.0 + 20.0 * i as f32, HINT_W - 20.0, 20.0), 12.0, false, Align::Left, if i == 2 { GOLD } else { TEXT });
+    for (i, line) in [i18n::PLACE_DRAG, i18n::PLACE_HANDLES, i18n::PLACE_SAVE].into_iter().enumerate() {
+        g.text(i18n::t(line), rect(10.0, top + 7.0 + 20.0 * i as f32, HINT_W - 20.0, 20.0), 12.0, false, Align::Left, if i == 2 { GOLD } else { TEXT });
     }
 }
 
@@ -785,7 +784,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                     right, bottom: y as i32 + (h * k).ceil() as i32,
                 };
                 let loaded = icons.lock().unwrap().len();
-                let content = format!("{editing} {loaded} {} {} {} {:.1} {:.0} {:.1} {:?} {:?} {:?}", cfg.items, cfg.gold, v.tier, v.cs_min, v.gold_min, v.kda, v.bench, v.items, v.lanes);
+                let content = format!("{} {editing} {loaded} {} {} {} {:.1} {:.0} {:.1} {:?} {:?} {:?}", i18n::code(), cfg.items, cfg.gold, v.tier, v.cs_min, v.gold_min, v.kda, v.bench, v.items, v.lanes);
                 *PANEL_CORNER.lock().unwrap() = Some(POINT { x: at.right, y: at.bottom });
                 panel.show(&mut gfx, at, content, |g| draw_panel(g, v, &icons, &cfg, k, editing));
                 panel.stay_above(game);
@@ -803,7 +802,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
             let at = RECT { left: x, top: y, right: x + (w * k).ceil() as i32, bottom: y + (h * k).ceil() as i32 };
             let tier = view.as_ref().map_or("", |v| v.tier.as_str());
             let loaded = icons.lock().unwrap().len();
-            menu.show(&mut gfx, at, format!("{menu_open} {loaded} {tier} {cfg:?}"), |g| draw_menu(g, &icons, &cfg, tier, k, menu_open));
+            menu.show(&mut gfx, at, format!("{} {menu_open} {loaded} {tier} {cfg:?}", i18n::code()), |g| draw_menu(g, &icons, &cfg, tier, k, menu_open));
             menu.stay_above(game);
         } else {
             menu.hide();

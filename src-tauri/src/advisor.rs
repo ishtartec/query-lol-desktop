@@ -90,6 +90,8 @@ pub struct LaneChampion { pub id: i64, pub win_rate: f64, pub pick_rate: f64 }
 pub type Matchups = HashMap<i64, (i64, i64)>;
 
 pub struct Draft<'a> {
+    /// The rank the statistics come from.
+    pub rank: &'a str,
     pub position: &'a str,
     pub lane: &'a [LaneChampion],
     /// The enemy in the player's lane, once picked.
@@ -112,6 +114,9 @@ pub struct Draft<'a> {
 pub struct Opponent { pub champion_id: i64, pub pick_rate: f64, pub win_rate: f64 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Threat { pub champion_id: i64, pub win_rate: f64 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pick {
     pub champion_id: i64,
     /// Expected win rate against the lane opponent, or against the likely
@@ -126,6 +131,12 @@ pub struct Pick {
     pub recent_games: i64,
     /// What the team lacks and this champion brings.
     pub fills: Vec<String>,
+    /// Too few games of these matchups: `win_rate` is mostly what both
+    /// champions' averages suggest.
+    pub estimated: bool,
+    /// The likely opponent this champion does worst against, while nobody was
+    /// picked.
+    pub worst: Option<Threat>,
     /// Orders the suggestions; not a win chance.
     pub score: f64,
 }
@@ -135,11 +146,13 @@ pub struct Swap { pub from: Pick, pub to: Pick }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PickAdvice {
+    pub rank: String,
     pub position: String,
     pub opponent: Option<i64>,
     pub opponent_estimated: bool,
     /// Who usually shows up in this lane, while the opponent is unknown.
     pub likely: Vec<Opponent>,
+    /// One of the player's own champions whenever there is one.
     pub best: Option<Pick>,
     pub yours: Vec<Pick>,
     pub counters: Vec<Pick>,
@@ -157,7 +170,13 @@ pub struct PickAdvice {
 /// 250 games before its own win rate says more than the two champions' general
 /// ones do.
 const PRIOR_GAMES: f64 = 250.0;
+/// What it takes to count as one of the player's champions: a couple of recent
+/// games is trying one out, not knowing it.
 const KNOWN_POINTS: i64 = 10_000;
+const KNOWN_RECENT: i64 = 5;
+/// Champions rarer than this in the lane are mostly played by specialists, and
+/// their win rate says little about what anyone else would get.
+const COMMON_PICK_RATE: f64 = 0.01;
 const LIKELY_OPPONENTS: usize = 5;
 
 /// The champions most often played in the lane that are still available.
@@ -175,11 +194,11 @@ fn matchup(me: &LaneChampion, opponent: &Opponent, data: Option<&Matchups>) -> (
     (((games - their_wins) as f64 + PRIOR_GAMES * prior) / (games as f64 + PRIOR_GAMES), games)
 }
 
-/// Rough value of knowing the champion, in win rate: from -4 points on a
-/// first game to +2 at 100k mastery points. Recent games add a little.
+/// Rough value of knowing the champion, in win rate: from -6 points on a
+/// first game to +3 at 100k mastery points. Recent games add a little.
 fn familiarity(mastery: Mastery, recent: i64, mastery_loaded: bool) -> f64 {
     let known = ((1.0 + mastery.points as f64 / 1000.0).ln() / 101f64.ln()).clamp(0.0, 1.0);
-    let base = if mastery_loaded { -0.04 + 0.06 * known } else { 0.0 };
+    let base = if mastery_loaded { -0.06 + 0.09 * known } else { 0.0 };
     base + 0.0025 * recent.min(4) as f64
 }
 
@@ -225,21 +244,29 @@ pub fn advise(d: &Draft) -> PickAdvice {
     let mastery_loaded = !d.mastery.is_empty();
 
     let evaluate = |c: &LaneChampion| {
-        let (mut win, mut weight, mut games) = (0.0, 0.0, 0);
+        let (mut win, mut weight, mut games, mut rivals) = (0.0, 0.0, 0, 0);
+        let mut worst: Option<Threat> = None;
         for o in facing.iter().filter(|o| o.champion_id != c.id) {
             let (wr, n) = matchup(c, o, d.matchups.get(&o.champion_id).map(|m| &**m));
             win += wr * o.pick_rate;
             weight += o.pick_rate;
             games += n;
+            rivals += 1;
+            if d.opponent.is_none() && worst.as_ref().is_none_or(|w| wr < w.win_rate) {
+                worst = Some(Threat { champion_id: o.champion_id, win_rate: wr });
+            }
         }
         let win_rate = if weight > 0.0 { win / weight } else { c.win_rate };
         let mastery = d.mastery.get(&c.id).copied().unwrap_or_default();
         let recent_games = d.recent.get(&c.id).copied().unwrap_or(0);
         let (fit, fills) = team_fit(c.id, d.allies);
+        let trust = (c.pick_rate / COMMON_PICK_RATE).clamp(0.0, 1.0);
+        let expected = if win_rate > 0.5 { 0.5 + (win_rate - 0.5) * trust } else { win_rate };
         Pick {
             champion_id: c.id, win_rate, games, overall: c.win_rate,
             mastery_level: mastery.level, mastery_points: mastery.points, recent_games, fills,
-            score: win_rate + familiarity(mastery, recent_games, mastery_loaded) + fit,
+            estimated: (games as f64) < PRIOR_GAMES * rivals as f64, worst,
+            score: expected + familiarity(mastery, recent_games, mastery_loaded) + fit,
         }
     };
     // The hovered champion is judged even when the client no longer lists it
@@ -250,7 +277,7 @@ pub fn advise(d: &Draft) -> PickAdvice {
         .map(evaluate).collect();
     picks.sort_by(|a, b| b.score.total_cmp(&a.score));
 
-    let known = |p: &&Pick| p.mastery_points >= KNOWN_POINTS || p.recent_games >= 2;
+    let known = |p: &&Pick| p.mastery_points >= KNOWN_POINTS || p.recent_games >= KNOWN_RECENT;
     let current = d.hovered.and_then(|id| picks.iter().find(|p| p.champion_id == id)).cloned();
     let main = picks.iter().filter(known).max_by_key(|p| (p.mastery_points, p.recent_games));
     let swap = current.as_ref().or(main).and_then(|from| {
@@ -265,8 +292,9 @@ pub fn advise(d: &Draft) -> PickAdvice {
         shown.extend(list.iter().map(|p| p.champion_id));
         list
     };
-    let yours = take(picks.iter().filter(known).collect(), 4);
-    let mut by_matchup: Vec<&Pick> = picks.iter().filter(|p| p.win_rate > 0.505 && p.games >= 50).collect();
+    // One more than the screen lists: the headline takes one out.
+    let yours = take(picks.iter().filter(known).collect(), 5);
+    let mut by_matchup: Vec<&Pick> = picks.iter().filter(|p| p.win_rate > 0.505 && !p.estimated).collect();
     by_matchup.sort_by(|a, b| b.win_rate.total_cmp(&a.win_rate));
     let counters = take(by_matchup, 4);
     let common: HashSet<i64> = d.lane.iter().filter(|c| c.pick_rate >= 0.02).map(|c| c.id).collect();
@@ -276,9 +304,11 @@ pub fn advise(d: &Draft) -> PickAdvice {
 
     // The advice and the headline must not disagree.
     let best = swap.as_ref().map(|s| s.to.clone()).or_else(|| {
-        yours.iter().chain(&counters).chain(&strongest).max_by(|a, b| a.score.total_cmp(&b.score)).cloned()
+        // `yours` is already in order of score.
+        yours.first().or_else(|| counters.iter().chain(&strongest).max_by(|a, b| a.score.total_cmp(&b.score))).cloned()
     });
     PickAdvice {
+        rank: d.rank.to_string(),
         position: d.position.to_string(), opponent: d.opponent, opponent_estimated: d.opponent_estimated,
         likely, best, yours, counters, strongest, current, swap, mastery_loaded,
     }
@@ -315,7 +345,7 @@ mod tests {
         }
         fn run(&self) -> PickAdvice {
             advise(&Draft {
-                position: "top", lane: &self.lane, opponent: self.opponent, opponent_estimated: false, matchups: &self.matchups,
+                rank: "platinum", position: "top", lane: &self.lane, opponent: self.opponent, opponent_estimated: false, matchups: &self.matchups,
                 allies: &self.allies, taken: &self.taken, pickable: &self.pickable, hovered: self.hovered,
                 mastery: &self.mastery, recent: &self.recent,
             })
@@ -378,6 +408,30 @@ mod tests {
         assert!(a.best.is_some());
         c.lane.clear();
         assert_eq!(c.run().best, None);
+    }
+
+    #[test]
+    fn a_rare_pick_tried_twice_does_not_beat_the_players_own() {
+        const ZAC: i64 = 154;
+        let mut c = Case { opponent: None, allies: vec![202, 53], ..Case::new() }; // Jhin, Blitzcrank
+        c.taken.clear();
+        c.lane.push(LaneChampion { id: ZAC, win_rate: 0.545, pick_rate: 0.006 });
+        c.mastery = [(DARIUS, Mastery { level: 42, points: 437_000 }), (GAREN, Mastery { level: 7, points: 51_000 }),
+            (ZAC, Mastery { level: 2, points: 6_000 })].into();
+        c.recent = [(ZAC, 3)].into();
+        let a = c.run();
+        assert!([DARIUS, GAREN].contains(&a.best.unwrap().champion_id));
+        assert!(!ids(&a.yours).contains(&ZAC));
+    }
+
+    #[test]
+    fn names_the_worst_likely_opponent_until_one_is_picked() {
+        let mut c = Case { opponent: None, ..Case::new() };
+        c.taken.clear();
+        let garen = c.run().yours.into_iter().find(|p| p.champion_id == GAREN).unwrap();
+        assert_eq!(garen.worst.unwrap().champion_id, DARIUS);
+        let known = Case::new().run().yours;
+        assert!(known.iter().all(|p| p.worst.is_none() && !p.estimated));
     }
 
     #[test]

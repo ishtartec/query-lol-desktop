@@ -553,10 +553,23 @@ pub async fn fetch_matchup_data(
     Ok(data.data)
 }
 
-/// (wins, games) of a champion against each lane opponent.
-pub async fn fetch_matchups(region: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
+/// The OP.GG rank filter for a League rank. The very top has too few games of
+/// its own, so it shares Master and above.
+pub fn rank_filter(tier: &str) -> &'static str {
+    match tier.to_ascii_uppercase().as_str() {
+        "IRON" => "iron", "BRONZE" => "bronze", "SILVER" => "silver", "PLATINUM" => "platinum",
+        "EMERALD" => "emerald", "DIAMOND" => "diamond",
+        "MASTER" | "GRANDMASTER" | "CHALLENGER" => "master_plus",
+        _ => "gold",
+    }
+}
+
+/// (wins, games) of a champion against each lane opponent, worldwide at one
+/// rank (see `rank_filter`). One region alone leaves most matchups with a
+/// handful of games.
+pub async fn fetch_matchups(rank: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
     static CACHE: Cache<Matchups> = LazyLock::new(Default::default);
-    let url = format!("{}/{}/champions/ranked/{}/{}", OPGG_API_BASE, region, champion_id, position);
+    let url = format!("{}/global/champions/ranked/{}/{}?tier={}", OPGG_API_BASE, champion_id, position, rank);
     if let Some(hit) = cached(&CACHE, &url) { return Ok(hit); }
     let data: OpggResponse = fetch_json_with_retry(&url).await?;
     let matchups = Arc::new(data.data.counters.iter()
@@ -566,15 +579,15 @@ pub async fn fetch_matchups(region: &str, champion_id: i64, position: &str) -> R
 }
 
 /// A champion's win rate against each lane opponent.
-pub async fn fetch_counters(region: &str, champion_id: i64, position: &str) -> Result<HashMap<i64, f64>, String> {
-    let matchups = fetch_matchups(region, champion_id, position).await?;
+pub async fn fetch_counters(rank: &str, champion_id: i64, position: &str) -> Result<HashMap<i64, f64>, String> {
+    let matchups = fetch_matchups(rank, champion_id, position).await?;
     Ok(matchups.iter().map(|(id, (win, play))| (*id, *win as f64 / *play as f64)).collect())
 }
 
 /// Every champion played in a lane, and how each champion splits its games
-/// between lanes.
-pub async fn fetch_lanes(region: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {
-    let data = fetch_tier_list_response(&format!("{}/{}/champions/ranked", OPGG_API_BASE, region)).await?;
+/// between lanes, worldwide at one rank.
+pub async fn fetch_lanes(rank: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {
+    let data = fetch_tier_list_response(&format!("{}/global/champions/ranked?tier={}", OPGG_API_BASE, rank)).await?;
     let mut lane = vec![];
     let mut rates = HashMap::new();
     for champ in &data.data {
@@ -704,10 +717,10 @@ pub async fn generate_prediction(
 
 /// Fetch ban suggestions for a position (high threat champions).
 pub async fn fetch_ban_suggestions(
-    region: &str,
+    rank: &str,
     position: &str,
 ) -> Result<Vec<BanSuggestion>, String> {
-    let url = format!("{}/{}/champions/ranked", OPGG_API_BASE, region);
+    let url = format!("{}/global/champions/ranked?tier={}", OPGG_API_BASE, rank);
 
     let data = fetch_tier_list_response(&url).await?;
 

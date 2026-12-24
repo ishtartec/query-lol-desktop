@@ -3277,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "query-lol-desktop"
-version = "0.29.3"
+version = "0.30.0"
 dependencies = [
  "avassetwriter",
  "base64 0.22.1",
@@ -3289,6 +3289,7 @@ dependencies = [
  "screencapturekit",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-notification",

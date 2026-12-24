@@ -2,6 +2,11 @@ mod advisor;
 mod clip;
 mod config;
 mod hud;
+#[cfg(target_os = "windows")]
+mod alpha;
+mod i18n;
+#[cfg(target_os = "windows")]
+mod piper;
 #[cfg(windows)]
 mod hud_windows;
 mod lcu;
@@ -26,6 +31,8 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.region = s.region.clone();
     cfg.auto_apply = s.auto_apply;
     cfg.tts_enabled = s.tts_enabled;
+    cfg.tts_voice = s.tts_voice.clone();
+    cfg.language = s.language.clone();
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
     cfg.flash_key = s.flash_key.clone();
@@ -564,7 +571,7 @@ async fn refresh_matchup(
 async fn pick_advice(
     state: &SharedState,
     draft: &models::DraftState,
-    region: &str,
+    rank: &str,
     position: &str,
     lane: &[advisor::LaneChampion],
     mastery: &std::collections::HashMap<i64, advisor::Mastery>,
@@ -585,8 +592,8 @@ async fn pick_advice(
         None => advisor::likely_opponents(lane, &taken).iter().map(|o| o.champion_id).collect(),
     };
     let requests: Vec<_> = facing.into_iter().map(|id| {
-        let (region, position) = (region.to_string(), position.to_string());
-        (id, tokio::spawn(async move { opgg::fetch_matchups(&region, id, &position).await }))
+        let (rank, position) = (rank.to_string(), position.to_string());
+        (id, tokio::spawn(async move { opgg::fetch_matchups(&rank, id, &position).await }))
     }).collect();
     let mut matchups = std::collections::HashMap::new();
     for (id, request) in requests {
@@ -601,6 +608,7 @@ async fn pick_advice(
     for m in &state.lock().await.match_history { *recent.entry(m.champion_id).or_insert(0) += 1; }
 
     advisor::advise(&advisor::Draft {
+        rank,
         position,
         lane,
         opponent: opponent.map(|e| e.champion_id),
@@ -684,7 +692,7 @@ async fn poll_loop(
                 ready_check_notified = true;
                 let enabled = state.lock().await.match_found_notify;
                 if enabled && !main_window_focused(&app_handle) {
-                    notify(&app_handle, "QueryLoL", "Match found — accept in the client");
+                    notify(&app_handle, "QueryLoL", i18n::t(i18n::MATCH_FOUND));
                 }
             }
             continue;
@@ -704,7 +712,7 @@ async fn poll_loop(
 
                 if !is_aram_mode {
                     // Extract what we need from state BEFORE making HTTP calls
-                    let region = state.lock().await.region.clone();
+                    let rank = opgg::rank_filter(state.lock().await.ranked.as_ref().map_or("", |r| r.tier.as_str()));
 
                     if let Ok(session) = lcu::get_champ_select_session(&creds).await {
                         let my_pos = session.my_team.iter()
@@ -715,7 +723,7 @@ async fn poll_loop(
                         let opgg_pos = map_position(&my_pos);
 
                         // Fetch ban suggestions (no lock held during HTTP)
-                        if let Ok(bans) = opgg::fetch_ban_suggestions(&region, opgg_pos).await {
+                        if let Ok(bans) = opgg::fetch_ban_suggestions(rank, opgg_pos).await {
                             state.lock().await.ban_suggestions = bans;
                         }
                     }
@@ -736,14 +744,14 @@ async fn poll_loop(
 
             // The lane we advise for, and everyone's likely lanes. Cached, so
             // this costs one request per champion select.
-            let (region, my_lane) = {
+            let (rank, my_lane) = {
                 let s = state.lock().await;
                 let assigned = draft.allies.iter().find(|a| a.is_local).map(|a| a.position.as_str()).unwrap_or("");
                 let lane = if assigned.is_empty() { advisor::main_lane(&s.match_history).unwrap_or("mid") } else { map_position(assigned) };
-                (s.region.clone(), lane)
+                (opgg::rank_filter(s.ranked.as_ref().map_or("", |r| r.tier.as_str())), lane)
             };
             let lanes = if is_aram { None } else {
-                opgg::fetch_lanes(&region, my_lane).await.map_err(|e| log::warn!("No lane data: {}", e)).ok()
+                opgg::fetch_lanes(rank, my_lane).await.map_err(|e| log::warn!("No lane data: {}", e)).ok()
             };
             if let Some((_, rates)) = &lanes { advisor::estimate_lanes(&mut draft.enemies, rates); }
 
@@ -793,7 +801,7 @@ async fn poll_loop(
                     s.status = ConnectionStatus::ChampSelect;
                     s.viewing_past_match = false;
                     s.post_game = None;
-                    notify(&app_handle, "QueryLoL", "Champion Select has started!");
+                    notify(&app_handle, "QueryLoL", i18n::t(i18n::SELECT_STARTED));
                 }
                 s.draft = Some(draft.clone());
                 s.ban_phase_active = ban_active;
@@ -931,7 +939,7 @@ async fn poll_loop(
                             Err(e) => log::warn!("No list of pickable champions: {}", e),
                         }
                     }
-                    let advice = pick_advice(&state, &draft, &region, my_lane, lane, &mastery, &pickable).await;
+                    let advice = pick_advice(&state, &draft, rank, my_lane, lane, &mastery, &pickable).await;
                     let mut s = state.lock().await;
                     // One number per matchup on screen: the build header reads this.
                     if let (Some(me), Some(them)) = (&advice.current, advice.opponent) {
@@ -951,7 +959,7 @@ async fn poll_loop(
                     let mut all_counters: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
                     for (enemy_id, enemy_pos) in &visible_enemies {
                         let pos = if enemy_pos.is_empty() { opgg_pos } else { enemy_pos.as_str() };
-                        if let Ok(counters) = opgg::fetch_counters(&region, *enemy_id, pos).await {
+                        if let Ok(counters) = opgg::fetch_counters(rank, *enemy_id, pos).await {
                             // Store as "our WR vs this enemy" — invert the perspective
                             // counters contains enemy's WR against each champion
                             // We want: for each enemy, what's the average WR against them
@@ -1469,12 +1477,65 @@ async fn set_game_goal(
 #[tauri::command]
 async fn speak(
     text: String,
+    english: String,
+    test: Option<bool>,
     state: tauri::State<'_, SharedState>,
 ) -> Result<(), String> {
-    let enabled = state.lock().await.tts_enabled;
-    if enabled {
-        tts::speak(&text);
+    let s = state.lock().await;
+    if s.tts_enabled || test == Some(true) {
+        tts::speak(&text, &english, i18n::code(), &s.tts_voice);
     }
+    Ok(())
+}
+
+/// Installed voices of the interface language.
+#[tauri::command]
+async fn list_voices() -> Result<Vec<tts::Voice>, String> {
+    Ok(tts::voices(i18n::code()))
+}
+
+/// Emits `voice-download` with the percentage as it goes.
+#[tauri::command]
+async fn download_voice(voice: String, app_handle: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let shown = std::sync::atomic::AtomicU64::new(u64::MAX);
+        return piper::download(&voice, |done, total| {
+            let percent = done * 100 / total.max(1);
+            if shown.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
+                let _ = app_handle.emit("voice-download", percent);
+            }
+        }).await;
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (voice, app_handle); Err("Not available on this system".into()) }
+}
+
+#[tauri::command]
+async fn set_tts_voice(voice: String, state: tauri::State<'_, SharedState>, app_handle: tauri::AppHandle) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.tts_voice = voice;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_language(state: tauri::State<'_, SharedState>) -> Result<String, String> {
+    Ok(state.lock().await.language.clone())
+}
+
+/// `reload` makes both windows load again in the new language.
+#[tauri::command]
+async fn set_language(language: String, reload: bool, state: tauri::State<'_, SharedState>, app_handle: tauri::AppHandle) -> Result<(), String> {
+    if !i18n::LANGUAGES.contains(&language.as_str()) { return Err(format!("Unknown language: {}", language)); }
+    let mut s = state.lock().await;
+    i18n::set(&language);
+    if s.language != language { s.tts_voice.clear(); }
+    s.language = language;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    if reload { let _ = app_handle.emit("language-changed", ()); }
     Ok(())
 }
 
@@ -1808,6 +1869,11 @@ pub fn run() {
             set_flash_key,
             set_game_goal,
             speak,
+            list_voices,
+            download_voice,
+            set_tts_voice,
+            get_language,
+            set_language,
             list_capture_windows,
             set_record_games,
             list_recordings,
@@ -1822,6 +1888,8 @@ pub fn run() {
             get_matchup_record,
         ])
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let Ok(dir) = app.path().app_local_data_dir() { piper::set_dir(dir.join("voices")); }
             // A crash or forced quit mid-game leaves a video with no metadata.
             let rec_dir = recorder::recordings_dir(app.handle());
             std::thread::spawn(move || recorder::recover_orphans(&rec_dir));
@@ -1833,6 +1901,9 @@ pub fn run() {
                 s.region = cfg.region;
                 s.auto_apply = cfg.auto_apply;
                 s.tts_enabled = cfg.tts_enabled;
+                s.tts_voice = cfg.tts_voice;
+                i18n::set(&cfg.language);
+                s.language = cfg.language;
                 s.record_games = cfg.record_games;
                 s.match_found_notify = cfg.match_found_notify;
                 s.recording_permission = recorder::has_permission();
