@@ -24,6 +24,8 @@ pub struct UserConfig {
     pub match_found_notify: bool,
     #[serde(default = "default_flash_key")]
     pub flash_key: String,
+    #[serde(default)]
+    pub hud: crate::hud::HudConfig,
 
     #[serde(default)]
     pub accounts: HashMap<String, AccountState>,

@@ -1,3 +1,4 @@
+import gameData from "./game-data.json";
 import { Fragment, useEffect, useLayoutEffect, useState, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { parseItemStats, emptyItemStats, type ItemStats } from "./itemStats";
@@ -388,6 +389,9 @@ interface AppState {
   matchup: MatchupAdjustment | null;
   game_goal: GameGoal | null;
   goal_history: GoalOutcome[];
+  hud_supported: boolean;
+  hud: { panel: boolean; spells: boolean; placed: boolean };
+  hud_editing: boolean;
 }
 
 // --- Constants ---
@@ -439,10 +443,7 @@ const SPELL_KEYS: Record<number, string> = {
   32: "SummonerSnowball",
 };
 
-const SPELL_COOLDOWNS: Record<number, number> = {
-  1: 210, 3: 210, 4: 300, 6: 210, 7: 240,
-  12: 360, 13: 240, 14: 180, 21: 180, 32: 80,
-};
+const SPELL_COOLDOWNS: Record<number, number> = gameData.spellCooldowns;
 
 const POSITION_LABELS: Record<string, string> = {
   top: "TOP", jungle: "JNG", middle: "MID", mid: "MID",
@@ -2615,10 +2616,24 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
                 ]} />
             </div>
             <div className="settings-row">
-              <span className="settings-row-label">Overlay <span className="settings-row-hint">hold TAB</span></span>
+              <span className="settings-row-label">TAB overlay <span className="settings-row-hint">hold TAB</span></span>
               <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS}
                 onChange={(position) => { onOverlayPos(position); set("set_overlay_position", { position }); }} />
             </div>
+            {state.hud_supported && (
+              <>
+                <Toggle label="Live stats panel" hint="CS, gold and KDA vs your rank, item gold per lane"
+                  checked={state.hud.panel} onChange={() => set("set_hud_panel", { enabled: !state.hud.panel })} />
+                <Toggle label="Enemy spell timers" hint={state.hud.placed ? "Hold TAB and click a spell" : "Place them once to turn on"}
+                  checked={state.hud.spells} onChange={() => set("set_hud_spells", { enabled: !state.hud.spells })} />
+                <div className="settings-row">
+                  <span className="settings-row-label">On-screen layout <span className="settings-row-hint">{state.hud_editing ? "right-click a box to save" : "game in borderless mode"}</span></span>
+                  <button type="button" className="q-btn q-btn-secondary" onClick={() => set("set_hud_editing", { editing: !state.hud_editing })}>
+                    {state.hud_editing ? "Cancel" : "Place"}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
           {state.recording_supported && (
             <div className="settings-group">
@@ -2650,6 +2665,7 @@ function App() {
     game_mode: "classic", aram_bench: [], recommendations: [], ban_phase_active: false,
     auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
     game_goal: null, goal_history: [],
+    hud_supported: false, hud: { panel: true, spells: true, placed: false }, hud_editing: false,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2688,11 +2704,12 @@ function App() {
       loadItemData();
     });
     const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
+    const unlistenLive = listen<LiveGameState>("live-game-changed", (e) => setState(s => ({ ...s, live_game: e.payload })));
     // Check for updates
     check().then(update => {
       if (update) setUpdateAvailable({ version: update.version, update });
     }).catch(() => {});
-    return () => { unlisten.then(fn => fn()); };
+    return () => { unlisten.then(fn => fn()); unlistenLive.then(fn => fn()); };
   }, []);
 
   function showError(msg: string) {
@@ -5310,31 +5327,14 @@ const POS_ORDER: Record<string, number> = {
 
 // --- Elo Benchmarks (per tier, averaged across roles) ---
 // Source: community analytics averages for ranked solo queue
-const ELO_BENCHMARKS: Record<string, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = {
-  IRON:         { cs_min: 4.0, vision_min: 0.30, kda: 1.6, dmg_share: 0.20, kp: 0.45, gold_min: 280 },
-  BRONZE:       { cs_min: 4.5, vision_min: 0.35, kda: 1.9, dmg_share: 0.20, kp: 0.48, gold_min: 300 },
-  SILVER:       { cs_min: 5.0, vision_min: 0.40, kda: 2.2, dmg_share: 0.20, kp: 0.50, gold_min: 320 },
-  GOLD:         { cs_min: 5.5, vision_min: 0.48, kda: 2.5, dmg_share: 0.20, kp: 0.52, gold_min: 340 },
-  PLATINUM:     { cs_min: 6.0, vision_min: 0.55, kda: 2.7, dmg_share: 0.20, kp: 0.54, gold_min: 360 },
-  EMERALD:      { cs_min: 6.5, vision_min: 0.60, kda: 2.9, dmg_share: 0.20, kp: 0.55, gold_min: 375 },
-  DIAMOND:      { cs_min: 7.0, vision_min: 0.68, kda: 3.1, dmg_share: 0.20, kp: 0.57, gold_min: 390 },
-  MASTER:       { cs_min: 7.5, vision_min: 0.75, kda: 3.3, dmg_share: 0.20, kp: 0.58, gold_min: 410 },
-  GRANDMASTER:  { cs_min: 7.8, vision_min: 0.80, kda: 3.5, dmg_share: 0.20, kp: 0.60, gold_min: 425 },
-  CHALLENGER:   { cs_min: 8.0, vision_min: 0.85, kda: 3.7, dmg_share: 0.20, kp: 0.62, gold_min: 440 },
-};
+const ELO_BENCHMARKS: Record<string, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = gameData.tiers;
 
 // Role multipliers applied on top of the tier benchmark. The tier values above
 // are role-averaged; a Yuumi SUP with 3 vision/min compared against the raw
 // gold-tier 0.48 produces a misleading +500% — supports should be compared
 // against the support baseline (~1.7 vision/min in Gold).
 type RoleKey = "TOP" | "JUNGLE" | "MIDDLE" | "BOTTOM" | "UTILITY";
-const ROLE_MULTIPLIERS: Record<RoleKey, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = {
-  TOP:     { cs_min: 1.20, vision_min: 0.95, kda: 0.95, dmg_share: 1.10, kp: 0.92, gold_min: 1.05 },
-  JUNGLE:  { cs_min: 0.85, vision_min: 1.45, kda: 1.05, dmg_share: 1.00, kp: 1.20, gold_min: 1.00 },
-  MIDDLE:  { cs_min: 1.30, vision_min: 1.00, kda: 1.10, dmg_share: 1.30, kp: 1.05, gold_min: 1.12 },
-  BOTTOM:  { cs_min: 1.45, vision_min: 0.95, kda: 1.15, dmg_share: 1.55, kp: 1.05, gold_min: 1.22 },
-  UTILITY: { cs_min: 0.18, vision_min: 3.50, kda: 1.00, dmg_share: 0.40, kp: 1.20, gold_min: 0.78 },
-};
+const ROLE_MULTIPLIERS: Record<RoleKey, { cs_min: number; vision_min: number; kda: number; dmg_share: number; kp: number; gold_min: number }> = gameData.roles;
 
 function normalizeRoleKey(position: string): RoleKey | null {
   const p = position.toUpperCase();
@@ -6303,17 +6303,17 @@ function BuildCard({ build, alternatives, matchup, championId, runesLoaded }: {
 
 function OverlayApp() {
   const [state, setState] = useState<AppState | null>(null);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    // Poll state every second (more reliable than event listener for overlay)
-    const poll = setInterval(() => {
-      invoke<AppState>("get_state").then(setState).catch(() => {});
-    }, 1000);
-    // Also listen for events
+    const unlisten = [
+      listen<AppState>("app-state-changed", (e) => setState(e.payload)),
+      listen<LiveGameState>("live-game-changed", (e) => setState(s => s && { ...s, live_game: e.payload })),
+      listen<boolean>("overlay-visible", (e) => setVisible(e.payload)),
+    ];
     invoke<AppState>("get_state").then(setState);
-    const unlisten = listen<AppState>("app-state-changed", (e) => setState(e.payload));
     ensureVersion().then(() => { loadChampionData(); loadItemData(); });
-    return () => { clearInterval(poll); unlisten.then(fn => fn()); };
+    return () => { unlisten.forEach(u => u.then(fn => fn())); };
   }, []);
 
   // --- All hooks below this line MUST be called unconditionally on every render.
@@ -6440,6 +6440,9 @@ function OverlayApp() {
     }
   }, [state]);
 
+  // Hidden most of the game: the hooks above keep the voice cues and death
+  // timers going, but there is no point in laying out what nobody sees.
+  if (!visible) return null;
   if (!state || !state.live_game) return <div className="overlay"><span style={{ color: "var(--text-muted)", fontSize: 11 }}>Waiting for game data...</span></div>;
   const game = state.live_game;
   const ld = game.live_data;

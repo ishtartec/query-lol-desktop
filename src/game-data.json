@@ -1,0 +1,25 @@
+{
+  "spellCooldowns": {
+    "1": 240, "3": 240, "4": 300, "6": 240, "7": 240,
+    "12": 300, "13": 240, "14": 180, "21": 180, "32": 80
+  },
+  "tiers": {
+    "IRON":        { "cs_min": 4.0, "vision_min": 0.30, "kda": 1.6, "dmg_share": 0.20, "kp": 0.45, "gold_min": 280 },
+    "BRONZE":      { "cs_min": 4.5, "vision_min": 0.35, "kda": 1.9, "dmg_share": 0.20, "kp": 0.48, "gold_min": 300 },
+    "SILVER":      { "cs_min": 5.0, "vision_min": 0.40, "kda": 2.2, "dmg_share": 0.20, "kp": 0.50, "gold_min": 320 },
+    "GOLD":        { "cs_min": 5.5, "vision_min": 0.48, "kda": 2.5, "dmg_share": 0.20, "kp": 0.52, "gold_min": 340 },
+    "PLATINUM":    { "cs_min": 6.0, "vision_min": 0.55, "kda": 2.7, "dmg_share": 0.20, "kp": 0.54, "gold_min": 360 },
+    "EMERALD":     { "cs_min": 6.5, "vision_min": 0.60, "kda": 2.9, "dmg_share": 0.20, "kp": 0.55, "gold_min": 375 },
+    "DIAMOND":     { "cs_min": 7.0, "vision_min": 0.68, "kda": 3.1, "dmg_share": 0.20, "kp": 0.57, "gold_min": 390 },
+    "MASTER":      { "cs_min": 7.5, "vision_min": 0.75, "kda": 3.3, "dmg_share": 0.20, "kp": 0.58, "gold_min": 410 },
+    "GRANDMASTER": { "cs_min": 7.8, "vision_min": 0.80, "kda": 3.5, "dmg_share": 0.20, "kp": 0.60, "gold_min": 425 },
+    "CHALLENGER":  { "cs_min": 8.0, "vision_min": 0.85, "kda": 3.7, "dmg_share": 0.20, "kp": 0.62, "gold_min": 440 }
+  },
+  "roles": {
+    "TOP":     { "cs_min": 1.20, "vision_min": 0.95, "kda": 0.95, "dmg_share": 1.10, "kp": 0.92, "gold_min": 1.05 },
+    "JUNGLE":  { "cs_min": 0.85, "vision_min": 1.45, "kda": 1.05, "dmg_share": 1.00, "kp": 1.20, "gold_min": 1.00 },
+    "MIDDLE":  { "cs_min": 1.30, "vision_min": 1.00, "kda": 1.10, "dmg_share": 1.30, "kp": 1.05, "gold_min": 1.12 },
+    "BOTTOM":  { "cs_min": 1.45, "vision_min": 0.95, "kda": 1.15, "dmg_share": 1.55, "kp": 1.05, "gold_min": 1.22 },
+    "UTILITY": { "cs_min": 0.18, "vision_min": 3.50, "kda": 1.00, "dmg_share": 0.40, "kp": 1.20, "gold_min": 0.78 }
+  }
+}

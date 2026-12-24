@@ -1,5 +1,8 @@
 mod clip;
 mod config;
+mod hud;
+#[cfg(windows)]
+mod hud_windows;
 mod lcu;
 mod matchups;
 mod mistakes;
@@ -25,6 +28,7 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
     cfg.flash_key = s.flash_key.clone();
+    cfg.hud = s.hud.clone();
     if let Some(puuid) = s.summoner_puuid.as_deref() {
         cfg.set_lp_history(puuid, s.lp_history.clone());
         cfg.set_goals(puuid, s.game_goal.clone(), s.goal_history.clone());
@@ -996,8 +1000,10 @@ async fn poll_loop(
                 let mut s = state.lock().await;
                 if let Some(ref mut live) = s.live_game {
                     match lcu::poll_live_game_data(live, &my_name).await {
+                        // Only the game changed: sending the whole state (match
+                        // history included) every second cost far more.
                         Ok(_) => {
-                            let _ = app_handle.emit("app-state-changed", s.clone());
+                            let _ = app_handle.emit("live-game-changed", &*live);
                         }
                         Err(e) => {
                             log::debug!("Live client poll: {}", e);
@@ -1307,6 +1313,34 @@ async fn set_tts_enabled(
 }
 
 #[tauri::command]
+async fn set_hud_panel(enabled: bool, state: tauri::State<'_, SharedState>, app_handle: tauri::AppHandle) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.hud.panel = enabled;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_hud_spells(enabled: bool, state: tauri::State<'_, SharedState>, app_handle: tauri::AppHandle) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.hud.spells = enabled;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    save_config(&app_handle, &s);
+    Ok(())
+}
+
+/// Shows the HUD for placing. Right-clicking the HUD saves the layout;
+/// turning this off from the menu discards what was moved.
+#[tauri::command]
+async fn set_hud_editing(editing: bool, state: tauri::State<'_, SharedState>, app_handle: tauri::AppHandle) -> Result<(), String> {
+    let mut s = state.lock().await;
+    s.hud_editing = editing && s.hud_supported;
+    let _ = app_handle.emit("app-state-changed", s.clone());
+    Ok(())
+}
+
+#[tauri::command]
 async fn set_match_found_notify(
     enabled: bool,
     state: tauri::State<'_, SharedState>,
@@ -1567,10 +1601,9 @@ async fn set_overlay_position(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Monitors TAB key and shows/hides the overlay window during in-game.
 async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
-    use device_query::{DeviceQuery, DeviceState, Keycode};
-
     // Try to initialize keyboard listener — may fail without accessibility permission
-    let device_state = match std::panic::catch_unwind(DeviceState::new) {
+    #[cfg(not(windows))]
+    let device_state = match std::panic::catch_unwind(device_query::DeviceState::new) {
         Ok(ds) => ds,
         Err(_) => {
             log::warn!("Overlay disabled: could not access keyboard. On macOS, grant Accessibility permission in System Settings > Privacy & Security > Accessibility, then restart the app.");
@@ -1588,30 +1621,28 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
             (s.status == ConnectionStatus::InGame, s.overlay_position == "off")
         };
 
-        if overlay_off {
+        if overlay_off || !is_in_game {
             if was_visible {
                 if let Some(window) = app_handle.get_webview_window("overlay") {
                     let _ = window.hide();
                 }
+                let _ = app_handle.emit("overlay-visible", false);
                 was_visible = false;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             continue;
         }
 
-        if !is_in_game {
-            if was_visible {
-                if let Some(window) = app_handle.get_webview_window("overlay") {
-                    let _ = window.hide();
-                }
-                was_visible = false;
-            }
-            continue;
-        }
-
-        let keys = device_state.get_keys();
-        let tab_pressed = keys.contains(&Keycode::Tab);
+        #[cfg(windows)]
+        let tab_pressed = hud_windows::tab_down();
+        #[cfg(not(windows))]
+        let tab_pressed = {
+            use device_query::{DeviceQuery, Keycode};
+            device_state.get_keys().contains(&Keycode::Tab)
+        };
 
         if tab_pressed && !was_visible {
+            let _ = app_handle.emit("overlay-visible", true);
             if let Some(window) = app_handle.get_webview_window("overlay") {
                 let _ = window.show();
                 let _ = window.set_ignore_cursor_events(true);
@@ -1621,6 +1652,7 @@ async fn overlay_loop(state: SharedState, app_handle: tauri::AppHandle) {
             if let Some(window) = app_handle.get_webview_window("overlay") {
                 let _ = window.hide();
             }
+            let _ = app_handle.emit("overlay-visible", false);
             was_visible = false;
         }
     }
@@ -1655,6 +1687,9 @@ pub fn run() {
             swap_aram_bench,
             set_overlay_position,
             set_tts_enabled,
+            set_hud_panel,
+            set_hud_spells,
+            set_hud_editing,
             set_match_found_notify,
             set_flash_key,
             set_game_goal,
@@ -1688,6 +1723,7 @@ pub fn run() {
                 s.match_found_notify = cfg.match_found_notify;
                 s.recording_permission = recorder::has_permission();
                 s.flash_key = cfg.flash_key;
+                s.hud = cfg.hud;
                 // lp_history stays empty until the watcher learns the active
                 // puuid; at that point we hydrate from the right bucket.
                 s.lp_history = vec![];
@@ -1706,6 +1742,11 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 overlay_loop(overlay_state, overlay_handle).await;
             });
+
+            // Native HUD, and the item prices its gold comparison needs
+            tauri::async_runtime::spawn(hud::load_item_totals());
+            #[cfg(windows)]
+            hud_windows::spawn(Arc::clone(&*app.state::<SharedState>()), app.handle().clone());
 
             Ok(())
         })

@@ -192,12 +192,17 @@ fn auth_header(password: &str) -> String {
     format!("Basic {}", encoded)
 }
 
+/// One client for every call: building one sets up TLS from scratch, and this
+/// is called several times a second. Clones share the same connections.
 fn lcu_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .http1_only()
-        .build()
-        .expect("Failed to build HTTP client")
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .http1_only()
+            .build()
+            .expect("Failed to build HTTP client")
+    });
+    CLIENT.clone()
 }
 
 fn lcu_url(creds: &LcuCredentials, path: &str) -> String {
@@ -2034,10 +2039,17 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                     .filter_map(|item| item.get("itemID").and_then(|v| v.as_i64()))
                     .collect())
                 .unwrap_or_default();
-            // Sum item prices directly from API (more reliable than Data Dragon lookup)
+            // What the held items are worth in full; the API's `price` is only
+            // the last combine, see `item_value`.
             let items_gold: f64 = items_arr
                 .map(|arr| arr.iter()
-                    .filter_map(|item| item.get("price").and_then(|v| v.as_f64()))
+                    .map(|item| {
+                        let number = |key| item.get(key).and_then(|v| v.as_f64());
+                        crate::hud::item_value(
+                            item.get("itemID").and_then(|v| v.as_i64()).unwrap_or(0),
+                            number("price").unwrap_or(0.0),
+                        ) * number("count").unwrap_or(1.0)
+                    })
                     .sum())
                 .unwrap_or(0.0);
             // Item value only: gold in hand is known for the local player alone,

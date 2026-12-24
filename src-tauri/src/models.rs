@@ -121,6 +121,11 @@ pub struct AppState {
     /// the current account (hydrated with `lp_history`).
     pub game_goal: Option<crate::config::GameGoal>,
     pub goal_history: Vec<crate::config::GoalOutcome>,
+    /// Native in-game HUD (Windows only): switches, layout, and whether the
+    /// player is placing it right now.
+    pub hud_supported: bool,
+    pub hud: crate::hud::HudConfig,
+    pub hud_editing: bool,
 }
 
 // --- Post-game stats ---
@@ -274,6 +279,9 @@ impl Default for AppState {
             matchup: None,
             game_goal: None,
             goal_history: vec![],
+            hud_supported: cfg!(windows),
+            hud: Default::default(),
+            hud_editing: false,
         }
     }
 }
