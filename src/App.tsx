@@ -354,8 +354,10 @@ interface AppState {
   game_goal: GameGoal | null;
   goal_history: GoalOutcome[];
   hud_supported: boolean;
-  hud: { panel: boolean; spells: boolean; placed: boolean };
+  hud: { panel: boolean; items: boolean; gold: boolean; spells: boolean; tips: boolean; tier: string; placed: boolean };
+  overlay_position: string;
   hud_editing: boolean;
+  game_fullscreen: boolean;
 }
 
 // --- Constants ---
@@ -2332,15 +2334,19 @@ function titleCase(s: string): string {
 }
 
 const OVERLAY_POSITIONS = [
+  { value: "panel", label: "Under the stats panel" },
   { value: "top-left", label: "Top-left" }, { value: "top-right", label: "Top-right" },
   { value: "bottom-left", label: "Bottom-left" }, { value: "bottom-right", label: "Bottom-right" },
   { value: "center", label: "Center" }, { value: "off", label: "Off" },
 ];
 
+const TIER_OPTIONS = [["", "My rank"], ["IRON", "Iron"], ["BRONZE", "Bronze"], ["SILVER", "Silver"], ["GOLD", "Gold"], ["PLATINUM", "Platinum"],
+  ["EMERALD", "Emerald"], ["DIAMOND", "Diamond"], ["MASTER", "Master"], ["GRANDMASTER", "Grandmaster"], ["CHALLENGER", "Challenger"],
+].map(([value, label]) => ({ value, label }));
+
 /** Settings live behind the gear instead of a toolbar row on every screen. */
-function SettingsMenu({ state, overlayPos, onOverlayPos }: {
-  state: AppState; overlayPos: string; onOverlayPos: (p: string) => void;
-}) {
+function SettingsMenu({ state }: { state: AppState }) {
+  const [overlayPos, setOverlayPos] = useState(state.overlay_position);
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
   const set = (cmd: string, args: Record<string, unknown>) => invoke(cmd, args).catch(() => {});
@@ -2375,15 +2381,20 @@ function SettingsMenu({ state, overlayPos, onOverlayPos }: {
             </div>
             <div className="settings-row">
               <span className="settings-row-label">TAB overlay <span className="settings-row-hint">hold TAB</span></span>
-              <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS}
-                onChange={(position) => { onOverlayPos(position); set("set_overlay_position", { position }); }} />
+              <Select label="Overlay position" value={overlayPos} options={OVERLAY_POSITIONS.filter(o => o.value !== "panel" || state.hud_supported)}
+                onChange={(position) => { setOverlayPos(position); set("set_overlay_position", { position }); }} />
             </div>
             {state.hud_supported && (
               <>
-                <Toggle label="Live stats panel" hint="CS, gold and KDA vs your rank, item gold per lane"
-                  checked={state.hud.panel} onChange={() => set("set_hud_panel", { enabled: !state.hud.panel })} />
+                <Toggle label="Live stats panel" hint="CS, gold and KDA vs a rank, next item, item gold per lane"
+                  checked={state.hud.panel} onChange={() => set("set_hud_option", { key: "panel", value: !state.hud.panel })} />
+                <div className="settings-row">
+                  <span className="settings-row-label">Compare with <span className="settings-row-hint">average on the stats panel</span></span>
+                  <Select label="Rank to compare with" value={state.hud.tier} options={TIER_OPTIONS}
+                    onChange={(value) => set("set_hud_option", { key: "tier", value })} />
+                </div>
                 <Toggle label="Enemy spell timers" hint={state.hud.placed ? "Hold TAB and click a spell" : "Place them once to turn on"}
-                  checked={state.hud.spells} onChange={() => set("set_hud_spells", { enabled: !state.hud.spells })} />
+                  checked={state.hud.spells} onChange={() => set("set_hud_option", { key: "spells", value: !state.hud.spells })} />
                 <div className="settings-row">
                   <span className="settings-row-label">On-screen layout <span className="settings-row-hint">{state.hud_editing ? "right-click a box to save" : "game in borderless mode"}</span></span>
                   <button type="button" className="q-btn q-btn-secondary" onClick={() => set("set_hud_editing", { editing: !state.hud_editing })}>
@@ -2423,7 +2434,7 @@ function App() {
     game_mode: "classic", aram_bench: [], advice: null, ban_phase_active: false,
     auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
     game_goal: null, goal_history: [],
-    hud_supported: false, hud: { panel: true, spells: true, placed: false }, hud_editing: false,
+    hud_supported: false, hud: { panel: true, items: true, gold: true, spells: true, tips: true, tier: "", placed: false }, overlay_position: "top-left", hud_editing: false, game_fullscreen: false,
   });
   const [runesLoaded, setRunesLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2434,7 +2445,6 @@ function App() {
   const errorTimeout = useRef<number | null>(null);
   // The backend does not report the overlay position (it is not persisted),
   // so the menu keeps it here; the backend starts at top-left too.
-  const [overlayPos, setOverlayPos] = useState("top-left");
   const recordings = useRecordings();
   const [watching, setWatching] = useState<{ id: string; at?: number } | null>(null);
   const [champMap, setChampMap] = useState<ChampionMap>({});
@@ -2546,7 +2556,7 @@ function App() {
               {titleCase(state.ranked.tier)} {state.ranked.rank} &middot; {state.ranked.lp} LP
             </span>
           )}
-          {isConnected && <SettingsMenu state={state} overlayPos={overlayPos} onOverlayPos={setOverlayPos} />}
+          {isConnected && <SettingsMenu state={state} />}
         </div>
       </header>
 
@@ -2629,7 +2639,7 @@ function App() {
 
       {/* Live Game */}
       {inGame && state.live_game && (
-        <LiveGameView game={state.live_game} onViewPlayer={viewPlayer} recording={state.record_games && state.recording.active} />
+        <LiveGameView game={state.live_game} onViewPlayer={viewPlayer} recording={state.record_games && state.recording.active} hudHidden={state.game_fullscreen && (state.hud.panel || state.hud.spells)} />
       )}
 
       {/* Champ select */}
@@ -4730,7 +4740,7 @@ function useAlertManager(
   }), [setAlerts]);
 }
 
-function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; onViewPlayer?: (puuid: string) => void; recording?: boolean }) {
+function LiveGameView({ game, onViewPlayer, recording, hudHidden }: { game: LiveGameState; onViewPlayer?: (puuid: string) => void; recording?: boolean; hudHidden?: boolean }) {
   const ld = game.live_data;
   // Calculate total gold from players (unspent + items) instead of backend values
   const allyGold = game.allies.reduce((s, p) => s + playerTotalGold(p), 0);
@@ -4811,6 +4821,11 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
 
   return (
     <div className="lg-layout">
+      {hudHidden && (
+        <p className="lg-hud-hidden" role="status">
+          O LoL está em Tela Cheia, e nesse modo o overlay não aparece. No jogo, abra Configurações, Vídeo, e escolha Sem Bordas.
+        </p>
+      )}
       <section className="lg-state" aria-label="Game state">
         <div className="q-card lg-state-time">
           <h3 className="q-label">Game time</h3>
@@ -6210,7 +6225,7 @@ function OverlayApp() {
 
   // --- Recall optimizer (computed values, no hooks) ---
   const recall: { item: string; gold: number; affordable: boolean } | null = (() => {
-    if (!me?.live || !game.recommended_build) return null;
+    if (!me?.live || !game.recommended_build || (state.hud_supported && state.hud.panel && state.hud.items)) return null;
     const owned = new Set(me.live.items);
     const targets = [...game.recommended_build.boots.slice(0, 1), ...game.recommended_build.core_items].filter(id => !owned.has(id));
     for (const id of targets) {
@@ -6224,7 +6239,9 @@ function OverlayApp() {
   })();
 
   // --- Build sequence strip (overlay) ---
-  const ovBuildSlots = me?.live ? computeBuildSequence(game.recommended_build, me.live.items, me.live.current_gold) : [];
+  // The native panel already has the score, the lanes and the next item.
+  const native = state.hud_supported && state.hud.panel;
+  const ovBuildSlots = me?.live && !(native && state.hud.items) ? computeBuildSequence(game.recommended_build, me.live.items, me.live.current_gold) : [];
 
   // --- Threat-response suggestion (overlay) ---
   const ovThreat = (me?.live && ld)
@@ -6283,7 +6300,7 @@ function OverlayApp() {
   return (
     <div className="overlay">
       {/* Header: ally kills + game time + gold diff + enemy kills */}
-      <div className="ov-card ov-header">
+      {!native && <div className="ov-card ov-header">
         <span className="ov-score ov-score-ally">{allyKills}<span className="ov-score-label">abates</span></span>
         <div className="ov-center">
           <span className="ov-center-top">
@@ -6294,9 +6311,10 @@ function OverlayApp() {
           </span>
         </div>
         <span className="ov-score ov-score-enemy">{enemyKills}<span className="ov-score-label">abates</span></span>
-      </div>
+      </div>}
 
-      {/* Lane matchups */}
+      {/* Lane matchups, unless the native panel already shows them */}
+      {!(native && state.hud.gold) && (
       <div className="ov-card ov-lanes">
         {matchups.map((m, i) => (
           <div key={i} className="ov-lane">
@@ -6322,6 +6340,7 @@ function OverlayApp() {
           </div>
         ))}
       </div>
+      )}
 
       {/* Dead enemies with respawn countdown */}
       {deadEnemies.length > 0 && (
@@ -6431,7 +6450,7 @@ function OverlayApp() {
               </span>
             )}
           </div>
-          {myPlan.slice(currentLevel - 1, currentLevel - 1 + 5).map((entry) => {
+          {myPlan.slice(currentLevel - 1, currentLevel - 1 + (native ? 3 : 5)).map((entry) => {
             const isNow = entry.level === currentLevel;
             return (
               <div

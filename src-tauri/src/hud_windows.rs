@@ -23,11 +23,62 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON, VK_TAB, VIRTUAL_KEY};
+use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub fn tab_down() -> bool {
     unsafe { GetAsyncKeyState(VK_TAB.0 as i32) < 0 }
+}
+
+/// Presses of a mouse button that belong to another window, by polling. The
+/// "pressed since the last call" bit alone misses some: any program that asks
+/// first takes it.
+struct Button { key: VIRTUAL_KEY, was_down: bool }
+
+impl Button {
+    fn pressed(&mut self) -> bool {
+        let state = unsafe { GetAsyncKeyState(self.key.0 as i32) };
+        let down = state < 0;
+        let pressed = (down && !self.was_down) || (!down && state & 1 != 0);
+        self.was_down = down;
+        pressed
+    }
+}
+
+/// The panel's bottom right corner while it is on screen.
+static PANEL_CORNER: Mutex<Option<POINT>> = Mutex::new(None);
+
+/// Puts the TAB overlay under the panel, or where the panel would be.
+pub fn place_overlay(hwnd: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() { return; }
+        let corner = PANEL_CORNER.lock().unwrap().unwrap_or_else(|| {
+            let area = game_rect(FindWindowW(w!("RiotWindowClass"), None).ok());
+            POINT { x: area.right - 12, y: area.top + (area.bottom - area.top) / 5 }
+        });
+        let _ = SetWindowPos(hwnd, None, corner.x - (r.right - r.left), corner.y + 8, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Shows or hides the TAB overlay without activating it. Tauri's `show` takes
+/// the focus, and a game in full screen minimizes when it loses that.
+pub fn set_overlay_visible(hwnd: HWND, visible: bool) {
+    let show = if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, show | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Whether the game runs in exclusive full screen, where Windows shows no
+/// other window on top. None while the game is not in front.
+pub fn game_fullscreen() -> Option<bool> {
+    unsafe {
+        let game = FindWindowW(w!("RiotWindowClass"), None).ok()?;
+        if game != GetForegroundWindow() { return None; }
+        Some(SHQueryUserNotificationState().ok()? == QUNS_RUNNING_D3D_FULL_SCREEN)
+    }
 }
 
 // --- Window messages, queued for the loop below ---
@@ -72,14 +123,14 @@ const fn rgb(hex: u32, a: f32) -> D2D1_COLOR_F {
 /// Glass: clear enough to follow the game through it. Blurring what is
 /// behind would look nicer but hide whoever walks under the panel, so the
 /// text carries its own shadow instead of leaning on a dark card.
-const GLASS: D2D1_COLOR_F = rgb(0x0A0E13, 0.26);
-const SHEEN: D2D1_COLOR_F = rgb(0xFFFFFF, 0.10);
+const GLASS: D2D1_COLOR_F = rgb(0x0A0E13, 0.50);
+const SHEEN: D2D1_COLOR_F = rgb(0xFFFFFF, 0.08);
 const LINE: D2D1_COLOR_F = rgb(0xFFFFFF, 0.14);
-const TEXT: D2D1_COLOR_F = rgb(0xF2EFEA, 1.0);
+const TEXT: D2D1_COLOR_F = rgb(0xFFFFFF, 1.0);
 const MUTED: D2D1_COLOR_F = rgb(0xC3CAD3, 1.0);
-const UP: D2D1_COLOR_F = rgb(0x5BE39B, 1.0);
-const DOWN: D2D1_COLOR_F = rgb(0xFF8896, 1.0);
-const GOLD: D2D1_COLOR_F = rgb(0xE3B75B, 1.0);
+const UP: D2D1_COLOR_F = rgb(0x4DF0A0, 1.0);
+const DOWN: D2D1_COLOR_F = rgb(0xFF7587, 1.0);
+const GOLD: D2D1_COLOR_F = rgb(0xFFCF66, 1.0);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Align { Left, Center, Right }
@@ -175,26 +226,38 @@ impl Gfx {
         self.target.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: radius, radiusY: radius }, &brush, width, None);
     }
 
-    /// A champion portrait, cut to a circle. Nothing while it downloads.
-    unsafe fn icon(&mut self, champion: i64, png: Option<&Vec<u8>>, x: f32, y: f32, size: u32) {
-        let key = (champion, size);
+    /// A champion portrait cut to a circle, an item with rounded corners or
+    /// a rank emblem, depending on the id. Nothing while it downloads.
+    unsafe fn icon(&mut self, id: i64, png: Option<&Vec<u8>>, x: f32, y: f32, size: u32, alpha: f32) {
+        let key = (id, size);
         if !self.icons.contains_key(&key) {
             let Some(png) = png else { return };
-            let bitmap = self.decode(png, size).map_err(|e| log::warn!("Champion {champion} icon: {e}")).ok();
+            let bitmap = self.decode(png, size, if id < 0 { 0.2 } else { 0.5 }, id >= RANK).map_err(|e| log::warn!("Icon {id}: {e}")).ok();
             self.icons.insert(key, bitmap);
         }
         if let Some(Some(bitmap)) = self.icons.get(&key) {
             let r = D2D_RECT_F { left: x, top: y, right: x + size as f32, bottom: y + size as f32 };
-            self.target.DrawBitmap(bitmap, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            self.target.DrawBitmap(bitmap, Some(&r), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         }
     }
 
-    unsafe fn decode(&self, png: &[u8], size: u32) -> Result<ID2D1Bitmap> {
+    /// `corner` is the radius of the corners as a share of the size. The
+    /// emblem files are wide and mostly empty: only their middle is used.
+    unsafe fn decode(&self, png: &[u8], size: u32, corner: f32, emblem: bool) -> Result<ID2D1Bitmap> {
         let stream = self.wic.CreateStream()?;
         stream.InitializeFromMemory(png)?;
         let frame = self.wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?.GetFrame(0)?;
         let scaler = self.wic.CreateBitmapScaler()?;
-        scaler.Initialize(&frame, size, size, WICBitmapInterpolationModeFant)?;
+        if emblem {
+            let (mut width, mut height) = (0, 0);
+            frame.GetSize(&mut width, &mut height)?;
+            let part = WICRect { X: (width * 3 / 8) as i32, Y: (width * 9 / 64) as i32, Width: (width / 4) as i32, Height: (width / 4) as i32 };
+            let middle = self.wic.CreateBitmapClipper()?;
+            middle.Initialize(&frame, &part)?;
+            scaler.Initialize(&middle, size, size, WICBitmapInterpolationModeFant)?;
+        } else {
+            scaler.Initialize(&frame, size, size, WICBitmapInterpolationModeFant)?;
+        }
         let converter = self.wic.CreateFormatConverter()?;
         converter.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let mut px = vec![0u8; (size * size * 4) as usize];
@@ -202,7 +265,9 @@ impl Gfx {
         let c = size as f32 / 2.0;
         for (i, p) in px.chunks_exact_mut(4).enumerate() {
             let (x, y) = ((i as u32 % size) as f32 + 0.5 - c, (i as u32 / size) as f32 + 0.5 - c);
-            let cover = (c - (x * x + y * y).sqrt() + 0.5).clamp(0.0, 1.0);
+            let radius = size as f32 * corner;
+            let (dx, dy) = ((x.abs() - c + radius).max(0.0), (y.abs() - c + radius).max(0.0));
+            let cover = (radius - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
             for v in p { *v = (*v as f32 * cover) as u8; }
         }
         self.target.CreateBitmap(D2D_SIZE_U { width: size, height: size }, Some(px.as_ptr() as _), size * 4,
@@ -268,14 +333,27 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 
 type Icons = Arc<Mutex<HashMap<i64, Vec<u8>>>>;
 
-fn download_icon(icons: &Icons, champion: i64) {
+/// Rank emblems are kept from this id on, past any champion.
+const RANK: i64 = 1_000_000;
+
+fn rank_id(tier: &str) -> i64 {
+    RANK + hud::TIERS.iter().position(|(id, _)| *id == tier).unwrap_or(0) as i64
+}
+
+/// Items are kept under their negative id, next to the champions.
+fn download_icon(icons: &Icons, id: i64) {
     let icons = icons.clone();
     tauri::async_runtime::spawn(async move {
-        let url = format!("https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/{champion}.png");
+        let url = if id < 0 { hud::item_icon_url(-id) } else if id >= RANK {
+            format!("https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-static-assets/global/default/images/ranked-emblem/emblem-{}.png",
+                hud::TIERS[(id - RANK) as usize].0.to_lowercase())
+        } else {
+            format!("https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons/{id}.png")
+        };
         for _ in 0..3 {
             if let Ok(resp) = reqwest::get(&url).await.and_then(|r| r.error_for_status()) {
                 if let Ok(png) = resp.bytes().await {
-                    icons.lock().unwrap().insert(champion, png.to_vec());
+                    icons.lock().unwrap().insert(id, png.to_vec());
                     return;
                 }
             }
@@ -286,60 +364,179 @@ fn download_icon(icons: &Icons, champion: i64) {
 
 // --- Panel ---
 
-const PANEL_W: f32 = 236.0;
-const HEAD_H: f32 = 98.0;
-const LANE_H: f32 = 27.0;
+const PANEL_W: f32 = 186.0;
+const PAD: f32 = 11.0;
+const HEAD_H: f32 = 26.0;
+const ROW_H: f32 = 18.0;
+const TITLE_H: f32 = 20.0;
+const ITEM: f32 = 23.0;
+const LANE_H: f32 = 21.0;
 
-fn panel_height(lanes: usize) -> f32 {
-    if lanes == 0 { HEAD_H } else { HEAD_H + 26.0 + LANE_H * lanes as f32 + 8.0 }
+fn shows_items(v: &View, cfg: &HudConfig) -> bool { cfg.items && !v.items.is_empty() }
+fn shows_gold(v: &View, cfg: &HudConfig) -> bool { cfg.gold && !v.lanes.is_empty() }
+
+fn panel_height(v: &View, cfg: &HudConfig) -> f32 {
+    let items = if shows_items(v, cfg) { 6.0 + TITLE_H + ITEM } else { 0.0 };
+    let gold = if shows_gold(v, cfg) { 6.0 + TITLE_H + LANE_H * v.lanes.len() as f32 - 4.0 } else { 0.0 };
+    6.0 + HEAD_H + 3.0 * ROW_H + items + gold + 8.0
 }
 
-/// `k` scales the 1080p design to the game's height.
-unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, k: f32, editing: bool) {
-    let r = |x: f32, y: f32, w: f32, h: f32| rect(x * k, y * k, w * k, h * k);
-    let card = r(0.0, 0.0, PANEL_W, panel_height(v.lanes.len()));
-    g.glass(card, 16.0 * k);
+fn tier_color(tier: &str) -> D2D1_COLOR_F {
+    rgb(match tier {
+        "IRON" => 0xB5A9A4, "BRONZE" => 0xE09A6A, "SILVER" => 0xC9D6E2, "GOLD" => 0xFFCF66, "PLATINUM" => 0x5FE0D0,
+        "EMERALD" => 0x4DF0A0, "DIAMOND" => 0x8FB4FF, "MASTER" => 0xD79BFF, "GRANDMASTER" => 0xFF8A8A, _ => 0x8FE3FF,
+    }, 1.0)
+}
 
-    let title = if editing { "ARRASTE PARA MOVER".to_string() }
-        else if v.bench.is_some() { format!("VOCÊ / MÉDIA {}", hud::tier_name(&v.tier)) }
-        else { "VOCÊ".to_string() };
-    g.text(&title, r(12.0, 7.0, PANEL_W - 24.0, 18.0), 10.5 * k, true, Align::Left, MUTED);
+/// You against the average of a rank, what to buy next, and the item gold of
+/// every lane.
+unsafe fn draw_panel(g: &mut Gfx, v: &View, icons: &Icons, cfg: &HudConfig, k: f32, editing: bool) {
+    let r = |x: f32, y: f32, w: f32, h: f32| rect(x * k, y * k, w * k, h * k);
+    let inner = PANEL_W - 2.0 * PAD;
+    g.glass(r(0.0, 0.0, PANEL_W, panel_height(v, cfg)), 12.0 * k);
+
+    let mut y = 6.0;
+    g.text(if editing { "ARRASTE PARA MOVER" } else { "VOCÊ" }, r(PAD, y, inner, HEAD_H), 10.5 * k, true, Align::Left, MUTED);
+    if v.bench.is_some() && !editing {
+        let size = (30.0 * k).round() as u32;
+        let id = rank_id(&v.tier);
+        g.icon(id, icons.lock().unwrap().get(&id), (PANEL_W - PAD - 28.0) * k, (y - 2.0) * k, size, 1.0);
+        g.text(hud::tier_name(&v.tier), r(PAD, y, inner - 32.0, HEAD_H), 11.0 * k, true, Align::Right, tier_color(&v.tier));
+    }
+    y += HEAD_H;
 
     let rows = [
         ("CSM", hud::decimal(v.cs_min), v.bench.map(|b| (v.cs_min >= b.cs_min, hud::decimal(b.cs_min)))),
-        ("GPM", format!("~{:.0}", v.gold_min), v.bench.map(|b| (v.gold_min >= b.gold_min, format!("{:.0}", b.gold_min)))),
+        ("GPM", format!("{:.0}", v.gold_min), v.bench.map(|b| (v.gold_min >= b.gold_min, format!("{:.0}", b.gold_min)))),
         ("KDA", hud::decimal(v.kda), v.bench.map(|b| (v.kda >= b.kda, hud::decimal(b.kda)))),
     ];
-    for (i, (label, value, bench)) in rows.iter().enumerate() {
-        let y = 27.0 + 21.0 * i as f32;
-        g.text(label, r(12.0, y, 60.0, 20.0), 13.0 * k, true, Align::Left, MUTED);
+    for (label, value, bench) in &rows {
+        g.text(label, r(PAD, y, 40.0, ROW_H), 12.0 * k, true, Align::Left, TEXT);
         let color = match bench { Some((true, _)) => UP, Some((false, _)) => DOWN, None => TEXT };
-        g.text(value, r(80.0, y, 78.0, 20.0), 14.0 * k, true, Align::Right, color);
+        let right = if bench.is_some() { 56.0 } else { 0.0 };
+        g.text(value, r(PAD, y, inner - right, ROW_H), 15.0 * k, true, Align::Right, color);
         if let Some((_, average)) = bench {
-            g.text(&format!("/ {average}"), r(164.0, y, PANEL_W - 176.0, 20.0), 13.0 * k, false, Align::Left, TEXT);
+            g.text(average, r(PAD, y, inner, ROW_H), 13.0 * k, true, Align::Right, TEXT);
+        }
+        y += ROW_H;
+    }
+
+    if shows_items(v, cfg) {
+        g.fill(r(PAD, y + 4.0, inner, 1.0), 0.0, LINE);
+        y += 6.0;
+        g.text("PRÓXIMO ITEM", r(PAD, y, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
+        let need = v.items.iter().find_map(|(_, step)| if let hud::Step::Next(need) = step { Some(*need) } else { None });
+        let (text, color) = match need {
+            Some(n) if n > 0.0 => (format!("faltam {}", hud::thousands(n)), GOLD),
+            Some(_) => ("pode comprar".to_string(), UP),
+            None => ("completo".to_string(), UP),
+        };
+        g.text(&text, r(PAD, y, inner, TITLE_H), 11.5 * k, true, Align::Right, color);
+        y += TITLE_H;
+        let size = (ITEM * k).round() as u32;
+        let step_x = (inner - ITEM) / 5.0;
+        for (i, (id, step)) in v.items.iter().enumerate() {
+            let alpha = match step { hud::Step::Owned => 0.35, hud::Step::Next(_) => 1.0, hud::Step::Later => 0.7 };
+            let icons = icons.lock().unwrap();
+            g.icon(-id, icons.get(&-id), (PAD + step_x * i as f32) * k, y * k, size, alpha);
+            drop(icons);
+            if matches!(step, hud::Step::Next(_)) {
+                g.fill(r(PAD + step_x * i as f32 + 4.0, y + ITEM + 2.0, ITEM - 8.0, 2.0), 1.0 * k, GOLD);
+            }
+        }
+        y += ITEM;
+    }
+
+    if shows_gold(v, cfg) {
+        g.fill(r(PAD, y + 6.0, inner, 1.0), 0.0, LINE);
+        y += 6.0;
+        let total: f64 = v.lanes.iter().map(|l| l.ally_gold - l.enemy_gold).sum();
+        g.text("OURO EM ITENS", r(PAD, y + 2.0, inner, TITLE_H), 10.5 * k, true, Align::Left, MUTED);
+        g.text(&signed(total), r(PAD, y + 2.0, inner, TITLE_H), 12.0 * k, true, Align::Right, tone(total));
+        y += TITLE_H;
+        let icon = (17.0 * k).round() as u32;
+        for lane in &v.lanes {
+            // Your lane stands out by being the bright one, not by a box.
+            let soft = |c: D2D1_COLOR_F| if lane.mine { c } else { D2D1_COLOR_F { a: 0.82, ..c } };
+            let icons = icons.lock().unwrap();
+            g.icon(lane.ally, icons.get(&lane.ally), PAD * k, (y + 2.0) * k, icon, 1.0);
+            g.icon(lane.enemy, icons.get(&lane.enemy), (PANEL_W - PAD - 17.0) * k, (y + 2.0) * k, icon, 1.0);
+            drop(icons);
+            let diff = lane.ally_gold - lane.enemy_gold;
+            g.text(&hud::thousands(lane.ally_gold), r(PAD + 21.0, y, 42.0, LANE_H), 11.0 * k, lane.mine, Align::Left, soft(TEXT));
+            g.text(&signed(diff), r(66.0, y, PANEL_W - 132.0, LANE_H), 12.5 * k, true, Align::Center, soft(tone(diff)));
+            g.text(&hud::thousands(lane.enemy_gold), r(PANEL_W - PAD - 63.0, y, 42.0, LANE_H), 11.0 * k, lane.mine, Align::Right, soft(TEXT));
+            y += LANE_H;
         }
     }
-    if v.lanes.is_empty() { return; }
+}
 
-    g.fill(r(12.0, HEAD_H - 1.0, PANEL_W - 24.0, 1.0), 0.0, LINE);
-    let total: f64 = v.lanes.iter().map(|l| l.ally_gold - l.enemy_gold).sum();
-    g.text("OURO EM ITENS", r(12.0, HEAD_H + 4.0, 120.0, 18.0), 10.5 * k, true, Align::Left, MUTED);
-    g.text(&signed(total), r(120.0, HEAD_H + 4.0, PANEL_W - 132.0, 18.0), 11.5 * k, true, Align::Right, tone(total));
+// --- Settings menu ---
 
-    let icon = (21.0 * k).round() as u32;
-    for (i, lane) in v.lanes.iter().enumerate() {
-        let y = HEAD_H + 26.0 + LANE_H * i as f32;
-        // Your lane stands out by being the bright one, not by a box.
-        let soft = |c: D2D1_COLOR_F| if lane.mine { c } else { D2D1_COLOR_F { a: 0.72, ..c } };
-        let icons = icons.lock().unwrap();
-        g.icon(lane.ally, icons.get(&lane.ally), 12.0 * k, (y + 3.0) * k, icon);
-        g.icon(lane.enemy, icons.get(&lane.enemy), (PANEL_W - 33.0) * k, (y + 3.0) * k, icon);
-        drop(icons);
-        let diff = lane.ally_gold - lane.enemy_gold;
-        g.text(&hud::thousands(lane.ally_gold), r(39.0, y, 48.0, LANE_H), 12.0 * k, lane.mine, Align::Left, soft(TEXT));
-        g.text(&signed(diff), r(84.0, y, PANEL_W - 168.0, LANE_H), if lane.mine { 14.0 } else { 12.5 } * k, true, Align::Center, soft(tone(diff)));
-        g.text(&hud::thousands(lane.enemy_gold), r(PANEL_W - 87.0, y, 48.0, LANE_H), 12.0 * k, lane.mine, Align::Right, soft(TEXT));
+const GEAR: f32 = 30.0;
+const MENU_W: f32 = 232.0;
+const MENU_ROW: f32 = 27.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Row { Panel, Items, Gold, Spells, Tips, Tier, Place }
+
+const MENU: [(Row, &str); 7] = [(Row::Panel, "Painel da direita"), (Row::Items, "Itens recomendados"),
+    (Row::Gold, "Ouro por rota"), (Row::Spells, "Tempo das spells"), (Row::Tips, "Dicas no TAB"),
+    (Row::Tier, "Comparar com"), (Row::Place, "Posicionar na tela")];
+
+fn menu_size(open: bool) -> (f32, f32) {
+    if open { (MENU_W, GEAR + MENU_ROW * MENU.len() as f32 + 8.0) } else { (GEAR, GEAR) }
+}
+
+/// Hangs from the left edge of the screen, hence no corners on that side.
+unsafe fn draw_menu(g: &mut Gfx, icons: &Icons, cfg: &HudConfig, tier: &str, k: f32, open: bool) {
+    let r = |x: f32, y: f32, w: f32, h: f32| rect(x * k, y * k, w * k, h * k);
+    let (width, height) = menu_size(open);
+    let sheet = r(-12.0, 0.0, width + 12.0, height);
+    g.fill(sheet, 10.0 * k, rgb(0x0A0E13, if open { 0.55 } else { 0.30 }));
+    g.glass(sheet, 10.0 * k);
+    g.text("\u{2699}", r(0.0, 0.0, GEAR, GEAR), 18.0 * k, false, Align::Center, TEXT);
+    if !open { return; }
+    g.text("QueryLoL", r(GEAR + 2.0, 0.0, 120.0, GEAR), 13.0 * k, true, Align::Left, TEXT);
+    g.text("\u{2715}", r(width - GEAR, 0.0, GEAR, GEAR), 12.0 * k, true, Align::Center, MUTED);
+    for (i, (row, label)) in MENU.iter().enumerate() {
+        let y = GEAR + MENU_ROW * i as f32;
+        g.text(label, r(12.0, y, 150.0, MENU_ROW), 12.5 * k, false, Align::Left, TEXT);
+        let on = match row {
+            Row::Panel => cfg.panel, Row::Items => cfg.items, Row::Gold => cfg.gold, Row::Spells => cfg.spells, Row::Tips => cfg.tips,
+            Row::Tier => {
+                g.text("\u{2039}", r(width - 138.0, y, 20.0, MENU_ROW - 2.0), 17.0 * k, true, Align::Center, MUTED);
+                let id = rank_id(tier);
+                g.icon(id, icons.lock().unwrap().get(&id), (width - 121.0) * k, (y + 1.0) * k, (24.0 * k).round() as u32, 1.0);
+                g.text(hud::tier_name(&cfg.tier), r(width - 98.0, y, 74.0, MENU_ROW), 10.0 * k, true, Align::Center,
+                    if cfg.tier.is_empty() { TEXT } else { tier_color(&cfg.tier) });
+                g.text("\u{203A}", r(width - 26.0, y, 20.0, MENU_ROW - 2.0), 17.0 * k, true, Align::Center, MUTED);
+                continue;
+            }
+            Row::Place => {
+                g.text("\u{203A}", r(width - 26.0, y, 20.0, MENU_ROW - 2.0), 17.0 * k, true, Align::Center, MUTED);
+                continue;
+            }
+        };
+        let (x, top) = (width - 42.0, y + 6.0);
+        g.fill(r(x, top, 30.0, 15.0), 7.5 * k, if on { rgb(0x2FB574, 0.95) } else { rgb(0xFFFFFF, 0.20) });
+        g.fill(r(if on { x + 17.0 } else { x + 2.0 }, top + 2.0, 11.0, 11.0), 5.5 * k, rgb(0xFFFFFF, 1.0));
     }
+}
+
+/// What a click at `x`, `y` (unscaled) on the open menu changes.
+fn click_menu(cfg: &mut HudConfig, x: f32, y: f32) -> Option<Row> {
+    let (row, _) = MENU.get(((y - GEAR) / MENU_ROW).floor() as usize).filter(|_| y >= GEAR)?;
+    match row {
+        Row::Panel => cfg.panel = !cfg.panel,
+        Row::Items => cfg.items = !cfg.items,
+        Row::Gold => cfg.gold = !cfg.gold,
+        Row::Spells => cfg.spells = !cfg.spells,
+        Row::Tips => cfg.tips = !cfg.tips,
+        Row::Tier => cfg.tier = hud::next_tier(&cfg.tier, x < MENU_W - 72.0).to_string(),
+        Row::Place => {}
+    }
+    Some(*row)
 }
 
 fn signed(v: f64) -> String {
@@ -421,6 +618,18 @@ impl Surface {
         if self.shown { let _ = ShowWindow(self.hwnd, SW_HIDE); self.shown = false; }
     }
 
+    /// The game is topmost too and can climb over the HUD while both are open.
+    unsafe fn stay_above(&self, game: Option<HWND>) {
+        let mut above = GetWindow(self.hwnd, GW_HWNDPREV).ok();
+        while let Some(hwnd) = above {
+            if Some(hwnd) == game {
+                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                return;
+            }
+            above = GetWindow(hwnd, GW_HWNDPREV).ok();
+        }
+    }
+
     /// Redraws only when `content` differs from what is already on screen.
     unsafe fn show(&mut self, gfx: &mut Gfx, at: RECT, content: String, draw: impl FnOnce(&mut Gfx)) {
         let content = format!("{},{},{},{}|{content}", at.left, at.top, at.right, at.bottom);
@@ -459,7 +668,10 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
     });
     let mut gfx = Gfx::new()?;
     let mut panel = Surface::new(true)?;
-    let mut spells = Surface::new(false)?;
+    let mut spells = Surface::new(true)?;
+    let mut menu = Surface::new(false)?;
+    let mut menu_open = false;
+    let (mut left, mut right) = (Button { key: VK_LBUTTON, was_down: false }, Button { key: VK_RBUTTON, was_down: false });
 
     let icons: Icons = Default::default();
     let mut requested: HashSet<i64> = HashSet::new();
@@ -487,16 +699,18 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                 if editing != s.hud_editing {
                     editing = s.hud_editing;
                     drag = None;
-                    let style = GetWindowLongPtrW(panel.hwnd, GWL_EXSTYLE);
-                    let through = WS_EX_TRANSPARENT.0 as isize;
-                    SetWindowLongPtrW(panel.hwnd, GWL_EXSTYLE, if editing { style & !through } else { style | through });
+                    for hwnd in [panel.hwnd, spells.hwnd] {
+                        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        let through = WS_EX_TRANSPARENT.0 as isize;
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if editing { style & !through } else { style | through });
+                    }
                 }
                 view = hud::view(&s);
             }
             match &view {
                 Some(v) => {
                     timers.sync(v.now());
-                    for id in v.lanes.iter().flat_map(|l| [l.ally, l.enemy]).filter(|id| *id > 0) {
+                    for id in v.lanes.iter().flat_map(|l| [l.ally, l.enemy]).filter(|id| *id > 0).chain(v.items.iter().map(|(id, _)| -id)).chain([rank_id(&v.tier)]) {
                         if requested.insert(id) { download_icon(&icons, id); }
                     }
                 }
@@ -513,16 +727,26 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
         // --- Clicks and drags ---
         for input in INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
             match input {
+                Input::Down(hwnd, at) if hwnd == menu.hwnd.0 as isize => {
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(menu.hwnd, &mut r);
+                    let k = (height / 1080.0) as f32;
+                    let (x, y) = ((at.x - r.left) as f32 / k, (at.y - r.top) as f32 / k);
+                    if !menu_open || y < GEAR { menu_open = !menu_open; continue; }
+                    let Some(row) = click_menu(&mut cfg, x, y) else { continue };
+                    let mut s = state.blocking_lock();
+                    if row == Row::Place { menu_open = false; s.hud_editing = true; }
+                    s.hud = cfg.clone();
+                    crate::save_config(&app, &s);
+                    let _ = app.emit("app-state-changed", s.clone());
+                    read_at = None;
+                }
                 Input::Down(hwnd, at) if hwnd == spells.hwnd.0 as isize => {
                     let (window, boxes) = grid_layout(&area, &cfg, editing);
                     let (x, y) = ((at.x - window.left) as f32, (at.y - window.top) as f32);
                     let hit = boxes.iter().find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
                     let Some(&(row, slot, _)) = hit else { continue };
-                    if editing {
-                        drag = Handle::at(row, slot).map(|h| (Drag::Grid(h), at));
-                    } else if let Some((v, e)) = view.as_ref().and_then(|v| Some((v, v.enemies.get(row)?))) {
-                        timers.toggle(&e.name, e.spells[slot], v.now());
-                    }
+                    if editing { drag = Handle::at(row, slot).map(|h| (Drag::Grid(h), at)); }
                 }
                 Input::Down(_, at) if editing => drag = Some((Drag::Panel, at)),
                 Input::Move(at) => if let Some((what, from)) = &mut drag {
@@ -538,7 +762,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                     let mut s = state.blocking_lock();
                     cfg.placed = true;
                     // The on/off switches may have changed in the menu meanwhile.
-                    s.hud = HudConfig { panel: s.hud.panel, spells: s.hud.spells, ..cfg.clone() };
+                    s.hud = HudConfig { placed: true, panel_pos: cfg.panel_pos, grid: cfg.grid, ..s.hud.clone() };
                     s.hud_editing = false;
                     crate::save_config(&app, &s);
                     let _ = app.emit("app-state-changed", s.clone());
@@ -553,29 +777,58 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
         match view.as_ref().or(sample.as_ref()) {
             Some(v) if editing || (playing && cfg.panel) => {
                 let k = (height / 1080.0) as f32;
+                let (w, h) = (PANEL_W, panel_height(v, &cfg));
                 let (x, y) = to_screen(&area, cfg.panel_pos);
+                let right = (x as i32).min(area.right);
                 let at = RECT {
-                    left: x as i32, top: y as i32,
-                    right: x as i32 + (PANEL_W * k).ceil() as i32,
-                    bottom: y as i32 + (panel_height(v.lanes.len()) * k).ceil() as i32,
+                    left: right - (w * k).ceil() as i32, top: y as i32,
+                    right, bottom: y as i32 + (h * k).ceil() as i32,
                 };
-                let loaded = { let i = icons.lock().unwrap(); v.lanes.iter().filter(|l| i.contains_key(&l.ally)).count()
-                    + v.lanes.iter().filter(|l| i.contains_key(&l.enemy)).count() };
-                let content = format!("{editing} {loaded} {} {:.1} {:.0} {:.1} {:?} {:?}", v.tier, v.cs_min, v.gold_min, v.kda, v.bench, v.lanes);
-                panel.show(&mut gfx, at, content, |g| draw_panel(g, v, &icons, k, editing));
+                let loaded = icons.lock().unwrap().len();
+                let content = format!("{editing} {loaded} {} {} {} {:.1} {:.0} {:.1} {:?} {:?} {:?}", cfg.items, cfg.gold, v.tier, v.cs_min, v.gold_min, v.kda, v.bench, v.items, v.lanes);
+                *PANEL_CORNER.lock().unwrap() = Some(POINT { x: at.right, y: at.bottom });
+                panel.show(&mut gfx, at, content, |g| draw_panel(g, v, &icons, &cfg, k, editing));
+                panel.stay_above(game);
             }
-            _ => panel.hide(),
+            _ => { panel.hide(); *PANEL_CORNER.lock().unwrap() = None; }
+        }
+
+        // --- Settings menu ---
+        // The button only shows with TAB, when the cursor is free anyway.
+        if !playing || editing { menu_open = false; }
+        if playing && !editing && (menu_open || tab_down()) {
+            let k = (height / 1080.0) as f32;
+            let (w, h) = menu_size(menu_open);
+            let (x, y) = (area.left, area.top + (height * 0.545) as i32);
+            let at = RECT { left: x, top: y, right: x + (w * k).ceil() as i32, bottom: y + (h * k).ceil() as i32 };
+            let tier = view.as_ref().map_or("", |v| v.tier.as_str());
+            let loaded = icons.lock().unwrap().len();
+            menu.show(&mut gfx, at, format!("{menu_open} {loaded} {tier} {cfg:?}"), |g| draw_menu(g, &icons, &cfg, tier, k, menu_open));
+            menu.stay_above(game);
+        } else {
+            menu.hide();
         }
 
         // --- Spell boxes ---
+        // Read on every pass, or an old press would count when TAB goes down.
+        let (left, right) = (left.pressed(), right.pressed());
         if editing || (playing && cfg.spells && cfg.placed && view.is_some() && tab_down()) {
             let (at, boxes) = grid_layout(&area, &cfg, editing);
+            // The click belongs to the game, which pings the spell in chat;
+            // this only watches it. Pinging twice must not stop the timer.
+            if !editing && (left || right) {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let (x, y) = ((p.x - at.left) as f32, (p.y - at.top) as f32);
+                let hit = boxes.iter().find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+                if let Some((v, e, slot)) = hit.and_then(|&(row, slot, _)| { let v = view.as_ref()?; Some((v, v.enemies.get(row)?, slot)) }) {
+                    if left { timers.start(&e.name, e.spells[slot], v.now()); } else { timers.cancel(&e.name, e.spells[slot]); }
+                }
+            }
             let now = view.as_ref().map_or(0.0, View::now);
-            // Some(None) = clickable, Some(Some(t)) = on cooldown, None = nothing to time there.
-            let cells: Vec<Option<Option<String>>> = boxes.iter().map(|&(row, slot, _)| {
+            let cells: Vec<Option<String>> = boxes.iter().map(|&(row, slot, _)| {
                 let e = view.as_ref()?.enemies.get(row)?;
-                hud::spell_cooldown(e.spells[slot])?;
-                Some(timers.remaining(&e.name, e.spells[slot], now).map(hud::clock))
+                timers.remaining(&e.name, e.spells[slot], now).map(hud::clock)
             }).collect();
             spells.show(&mut gfx, at, format!("{editing} {cells:?} {:?}", cfg.grid), |g| {
                 for (&(row, slot, r), cell) in boxes.iter().zip(&cells) {
@@ -587,19 +840,18 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                         let n = match handle { Some(Handle::Move) => "1", Some(Handle::Pair) => "2", Some(Handle::Rows) => "3", Some(Handle::Size) => "4", None => "" };
                         g.text(n, r, size * 0.6, true, Align::Center, GOLD);
                     } else if let Some(time) = cell {
-                        // Any alpha above zero makes the pixel clickable.
-                        // Ready spells get nothing drawn on them.
-                        g.fill(r, size * 0.22, rgb(0x0A0E13, if time.is_some() { 0.62 } else { 0.01 }));
-                        if let Some(time) = time { g.text(time, r, size * 0.42, true, Align::Center, TEXT); }
+                        g.fill(r, size * 0.22, rgb(0x0A0E13, 0.62));
+                        g.text(time, r, size * 0.48, true, Align::Center, TEXT);
                     }
                 }
                 if editing { draw_hint(g, (at.bottom - at.top) as f32); }
             });
+            spells.stay_above(game);
         } else {
             spells.hide();
         }
 
-        std::thread::sleep(Duration::from_millis(if editing { 10 } else if in_game { 30 } else { 400 }));
+        std::thread::sleep(Duration::from_millis(if editing || menu_open || tab_down() { 8 } else if in_game { 30 } else { 400 }));
     }
 }
 
@@ -609,6 +861,7 @@ fn sample_view() -> View {
     View {
         game_time: 0.0, polled_at: Instant::now(), tier: "GOLD".into(), cs_min: 7.2, gold_min: 395.0, kda: 2.4,
         bench: Some(hud::Bench { cs_min: 7.2, gold_min: 381.0, kda: 2.8 }),
+        items: vec![],
         lanes: vec![lane(0, 0, 3250.0, 2800.0, false), lane(0, 0, 2900.0, 3400.0, false), lane(0, 0, 4100.0, 3300.0, true),
             lane(0, 0, 3600.0, 3600.0, false), lane(0, 0, 1900.0, 1750.0, false)],
         enemies: vec![],

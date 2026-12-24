@@ -131,8 +131,8 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
   - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
   - *"Place wards"* every 3 minutes if your vision score is <50% of target
   - *"Drake spawning in 30 seconds"* — once per spawn instance for Drake / Voidgrubs / Herald / Baron
-- **Live stats panel** (Windows) — always-on, click-through: CS/min, estimated gold/min and KDA against your rank's average for your role, and the item gold of every lane matchup. Drawn natively, without a webview
-- **Spell timers on the scoreboard** (Windows) — hold TAB and click an enemy spell to time it, click again to cancel. Line the boxes up once with Settings → On-screen layout → Place. Needs the game in borderless mode
+- **Live stats panel** (Windows) — always-on, click-through: CS/min, estimated gold/min and KDA against the average of your rank (or any rank you pick) for your role, the next items to buy with the gold still missing, and the item gold of every lane matchup. Drawn natively, without a webview
+- **Spell timers on the scoreboard** (Windows) — hold TAB and click an enemy spell to time it, right-click to cancel. The click still reaches the game, so its own chat ping works. Line the boxes up once with Settings → On-screen layout → Place. The gear that shows on the left with TAB turns each part on or off without leaving the game. Needs the game in borderless mode
 - **In-game overlay** — hold TAB to show a compact overlay with all the above plus lane gold diffs, objective timers, and a **5-level plan preview** (current level + next 4 with actions, advantage, and spike warnings). Borderless windowed mode, configurable position
 - **Player profiles** — click any player to view their match history in an overlay
 

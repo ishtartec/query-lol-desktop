@@ -2,7 +2,7 @@
 //! shows, where things sit on screen, and the spell timers. No drawing here,
 //! so all of it can be tested without a window.
 
-use crate::models::{AppState, ConnectionStatus, LiveGamePlayer};
+use crate::models::{AppState, ConnectionStatus, LiveGamePlayer, MatchHistoryEntry, ChampionBuild};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
@@ -36,38 +36,97 @@ pub fn spell_cooldown(spell_id: i64) -> Option<f64> {
 
 // --- Full item prices ---
 
-static ITEM_TOTALS: LazyLock<RwLock<HashMap<i64, f64>>> = LazyLock::new(Default::default);
+#[derive(Debug, Clone, Default)]
+struct Item { total: f64, from: Vec<i64> }
+
+static ITEMS: LazyLock<RwLock<HashMap<i64, Item>>> = LazyLock::new(Default::default);
+static VERSION: LazyLock<RwLock<String>> = LazyLock::new(Default::default);
 
 /// What an item is worth in full. The game's own `price` is only the cost of
 /// the last combine (325 for a 3000 gold Kraken Slayer), so it is just the
 /// fallback for items missing from the catalog.
 pub fn item_value(id: i64, combine_price: f64) -> f64 {
-    ITEM_TOTALS.read().unwrap().get(&id).copied().unwrap_or(combine_price)
+    ITEMS.read().unwrap().get(&id).map_or(combine_price, |i| i.total)
+}
+
+pub fn item_icon_url(id: i64) -> String {
+    format!("https://ddragon.leagueoflegends.com/cdn/{}/img/item/{id}.png", VERSION.read().unwrap())
+}
+
+/// Whether `held` is `wanted` or was built out of it (upgraded boots).
+fn covers(items: &HashMap<i64, Item>, held: i64, wanted: i64) -> bool {
+    held == wanted || items.get(&held).is_some_and(|i| i.from.iter().any(|&part| covers(items, part, wanted)))
+}
+
+/// What is left to pay for an item, using up the parts already in the bag.
+fn missing_cost(items: &HashMap<i64, Item>, id: i64, bag: &mut Vec<i64>) -> f64 {
+    if let Some(i) = bag.iter().position(|&held| held == id) { bag.swap_remove(i); return 0.0; }
+    let Some(item) = items.get(&id) else { return 0.0 };
+    let total = |id: &i64| items.get(id).map_or(0.0, |i| i.total);
+    item.total + item.from.iter().map(|part| missing_cost(items, *part, bag) - total(part)).sum::<f64>()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Owned,
+    /// The next one to buy, and the gold still missing for it.
+    Next(f64),
+    Later,
+}
+
+/// Boots and core items in buying order.
+fn build_steps(items: &HashMap<i64, Item>, build: &ChampionBuild, held: &[i64], gold: f64) -> Vec<(i64, Step)> {
+    let mut next = false;
+    build.boots.iter().take(1).chain(build.core_items.iter().take(5)).filter(|id| items.contains_key(id)).take(6).map(|&id| {
+        let step = if held.iter().any(|&h| covers(items, h, id)) { Step::Owned }
+            else if next { Step::Later }
+            else { next = true; Step::Next((missing_cost(items, id, &mut held.to_vec()) - gold).max(0.0).ceil()) };
+        (id, step)
+    }).collect()
+}
+
+static CHAMPION_IDS: LazyLock<RwLock<HashMap<String, i64>>> = LazyLock::new(Default::default);
+
+/// The numeric id behind the game's `rawChampionName`
+/// ("game_character_displayname_MonkeyKing"), once the catalog has loaded.
+pub fn champion_id(raw_name: &str) -> Option<i64> {
+    let key = raw_name.rsplit('_').next()?.to_lowercase();
+    CHAMPION_IDS.read().unwrap().get(&key).copied()
 }
 
 /// Loads the catalog once at startup, retrying while there is no network.
-pub async fn load_item_totals() {
+pub async fn load_catalog() {
     loop {
-        match fetch_item_totals().await {
-            Ok(totals) if !totals.is_empty() => {
-                *ITEM_TOTALS.write().unwrap() = totals;
+        match fetch_catalog().await {
+            Ok((version, items, champions)) if !items.is_empty() && !champions.is_empty() => {
+                *VERSION.write().unwrap() = version;
+                *ITEMS.write().unwrap() = items;
+                *CHAMPION_IDS.write().unwrap() = champions;
                 return;
             }
-            Ok(_) => log::warn!("Item catalog came back empty"),
-            Err(e) => log::warn!("Item catalog not loaded: {}", e),
+            Ok(_) => log::warn!("Game catalog came back empty"),
+            Err(e) => log::warn!("Game catalog not loaded: {}", e),
         }
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
 }
 
-async fn fetch_item_totals() -> Result<HashMap<i64, f64>, reqwest::Error> {
+async fn fetch_catalog() -> Result<(String, HashMap<i64, Item>, HashMap<String, i64>), reqwest::Error> {
     const CDN: &str = "https://ddragon.leagueoflegends.com";
     let versions: Vec<String> = reqwest::get(format!("{CDN}/api/versions.json")).await?.json().await?;
-    let Some(version) = versions.first() else { return Ok(HashMap::new()) };
+    let Some(version) = versions.first() else { return Ok(Default::default()) };
     let raw: serde_json::Value = reqwest::get(format!("{CDN}/cdn/{version}/data/en_US/item.json")).await?.json().await?;
-    Ok(raw["data"].as_object().into_iter().flatten()
-        .filter_map(|(id, item)| Some((id.parse().ok()?, item["gold"]["total"].as_f64()?)))
-        .collect())
+    let items = raw["data"].as_object().into_iter().flatten()
+        .filter_map(|(id, item)| Some((id.parse().ok()?, Item {
+            total: item["gold"]["total"].as_f64()?,
+            from: item["from"].as_array().into_iter().flatten().filter_map(|p| p.as_str()?.parse().ok()).collect(),
+        })))
+        .collect();
+    let raw: serde_json::Value = reqwest::get(format!("{CDN}/cdn/{version}/data/en_US/champion.json")).await?.json().await?;
+    let champions = raw["data"].as_object().into_iter().flatten()
+        .filter_map(|(id, champ)| Some((id.to_lowercase(), champ["key"].as_str()?.parse().ok()?)))
+        .collect();
+    Ok((version.clone(), items, champions))
 }
 
 // --- Layout ---
@@ -140,6 +199,13 @@ pub struct HudConfig {
     pub placed: bool,
     pub panel_pos: Vec2,
     pub grid: SpellGrid,
+    /// Sections of the panel.
+    pub items: bool,
+    pub gold: bool,
+    /// The advice shown while TAB is held.
+    pub tips: bool,
+    /// The rank to compare with; empty for the player's own.
+    pub tier: String,
 }
 
 impl Default for HudConfig {
@@ -148,13 +214,19 @@ impl Default for HudConfig {
             panel: true,
             spells: true,
             placed: false,
-            panel_pos: Vec2 { x: 0.62, y: -0.30 },
+            // The panel's top right corner.
+            panel_pos: Vec2 { x: 0.878, y: -0.30 },
+            // Measured on the scoreboard at its default size.
             grid: SpellGrid {
-                origin: Vec2 { x: 0.10, y: -0.18 },
-                pair: Vec2 { x: 0.0, y: 0.026 },
-                row: Vec2 { x: 0.0, y: 0.075 },
-                size: 0.024,
+                origin: Vec2 { x: 0.00833, y: -0.20093 },
+                pair: Vec2 { x: 0.0, y: 0.025 },
+                row: Vec2 { x: 0.0, y: 0.06944 },
+                size: 0.02315,
             },
+            items: true,
+            gold: true,
+            tips: true,
+            tier: String::new(),
         }
     }
 }
@@ -188,6 +260,7 @@ pub struct View {
     pub kda: f64,
     /// None where a lane average means nothing (ARAM and other modes).
     pub bench: Option<Bench>,
+    pub items: Vec<(i64, Step)>,
     pub lanes: Vec<Lane>,
     pub enemies: Vec<Enemy>,
 }
@@ -197,21 +270,6 @@ impl View {
     /// game, so a paused game does not run the timers down.
     pub fn now(&self) -> f64 {
         self.game_time + self.polled_at.elapsed().as_secs_f64().min(3.0)
-    }
-}
-
-pub fn tier_name(tier: &str) -> &str {
-    match tier {
-        "IRON" => "FERRO",
-        "SILVER" => "PRATA",
-        "GOLD" => "OURO",
-        "PLATINUM" => "PLATINA",
-        "EMERALD" => "ESMERALDA",
-        "DIAMOND" => "DIAMANTE",
-        "MASTER" => "MESTRE",
-        "GRANDMASTER" => "GRÃO-MESTRE",
-        "CHALLENGER" => "DESAFIANTE",
-        other => other, // BRONZE is the same word
     }
 }
 
@@ -241,6 +299,60 @@ fn in_lane_order(team: &[LiveGamePlayer]) -> Vec<&LiveGamePlayer> {
     players
 }
 
+/// The rows of the scoreboard, which is where the spell boxes sit. Not
+/// always lane order: custom games list players as they joined.
+fn in_scoreboard_order(team: &[LiveGamePlayer]) -> Vec<&LiveGamePlayer> {
+    let mut players: Vec<_> = team.iter().collect();
+    players.sort_by_key(|p| p.live.as_ref().map_or(usize::MAX, |l| l.slot));
+    players
+}
+
+/// The lane to compare the player with. Custom games and the practice tool
+/// name none: then it is where they usually play this champion, or play at
+/// all. Other modes have no lanes to compare.
+fn bench_lane(me: &LiveGamePlayer, mode: &str, history: &[MatchHistoryEntry]) -> Option<usize> {
+    lane_index(&me.position).or_else(|| {
+        if !matches!(mode, "CLASSIC" | "PRACTICETOOL" | "SWIFTPLAY") { return None; }
+        let usual = |champion: Option<i64>| {
+            let mut games = [0; 5];
+            for m in history.iter().filter(|m| champion.is_none_or(|c| c == m.champion_id)) {
+                if let Some(i) = lane_index(&m.position) { games[i] += 1; }
+            }
+            (0..5).rev().max_by_key(|&i| games[i]).filter(|&i| games[i] > 0)
+        };
+        usual(Some(me.champion_id)).or_else(|| usual(None)).or(Some(2))
+    })
+}
+
+/// The player's champion and OP.GG lane in the running game, to look its
+/// build up when the app was opened after champion select.
+pub fn my_pick(s: &AppState) -> Option<(i64, &'static str)> {
+    let game = s.live_game.as_ref()?;
+    let mode = &game.live_data.as_ref()?.game_mode;
+    let my_name = short_name(s.summoner_name.as_deref()?);
+    let me = game.allies.iter().find(|p| short_name(&p.summoner_name) == my_name).filter(|p| p.champion_id > 0)?;
+    let lane = if mode == "ARAM" { "aram" } else {
+        ["top", "jungle", "mid", "adc", "support"][bench_lane(me, mode, &s.match_history)?]
+    };
+    Some((me.champion_id, lane))
+}
+
+/// Ranks to pick from, lowest first, with their names on screen.
+pub const TIERS: [(&str, &str); 10] = [("IRON", "FERRO"), ("BRONZE", "BRONZE"), ("SILVER", "PRATA"), ("GOLD", "OURO"),
+    ("PLATINUM", "PLATINA"), ("EMERALD", "ESMERALDA"), ("DIAMOND", "DIAMANTE"), ("MASTER", "MESTRE"),
+    ("GRANDMASTER", "GRÃO-MESTRE"), ("CHALLENGER", "DESAFIANTE")];
+
+pub fn tier_name(tier: &str) -> &'static str {
+    TIERS.iter().find(|(id, _)| *id == tier).map_or("MEU ELO", |(_, name)| name)
+}
+
+/// The rank before or after this one; the player's own ("") sits between the ends.
+pub fn next_tier(tier: &str, back: bool) -> &'static str {
+    let ids: Vec<&'static str> = std::iter::once("").chain(TIERS.iter().map(|(id, _)| *id)).collect();
+    let i = ids.iter().position(|id| *id == tier).unwrap_or(0);
+    ids[(i + if back { ids.len() - 1 } else { 1 }) % ids.len()]
+}
+
 pub fn view(s: &AppState) -> Option<View> {
     if s.status != ConnectionStatus::InGame { return None; }
     let game = s.live_game.as_ref()?;
@@ -250,11 +362,11 @@ pub fn view(s: &AppState) -> Option<View> {
     let live = me.and_then(|p| p.live.as_ref());
 
     let minutes = (data.game_time / 60.0).max(1.0);
-    let tier = s.ranked.as_ref()
-        .map(|r| r.tier.to_uppercase())
+    let tier = Some(s.hud.tier.clone()).filter(|t| !t.is_empty())
+        .or_else(|| s.ranked.as_ref().map(|r| r.tier.to_uppercase()))
         .filter(|t| TABLES.tiers.contains_key(t))
         .unwrap_or_else(|| "GOLD".to_string());
-    let bench = me.and_then(|p| lane_index(&p.position)).map(|i| {
+    let bench = me.and_then(|p| bench_lane(p, &data.game_mode, &s.match_history)).map(|i| {
         let (base, role) = (TABLES.tiers[&tier], TABLES.roles[ROLES[i]]);
         Bench { cs_min: base.cs_min * role.cs_min, gold_min: base.gold_min * role.gold_min, kda: base.kda * role.kda }
     });
@@ -268,6 +380,7 @@ pub fn view(s: &AppState) -> Option<View> {
         enemy_gold: gold(e),
         mine: short_name(&a.summoner_name) == my_name,
     }).collect();
+    let rows = in_scoreboard_order(&game.enemies);
 
     Some(View {
         game_time: data.game_time,
@@ -277,8 +390,10 @@ pub fn view(s: &AppState) -> Option<View> {
         gold_min: live.map_or(0.0, |l| (l.total_gold + l.current_gold) / minutes),
         kda: live.map_or(0.0, |l| (l.kills + l.assists) as f64 / l.deaths.max(1) as f64),
         bench,
+        items: game.recommended_build.as_ref().zip(live)
+            .map_or(vec![], |(b, l)| build_steps(&ITEMS.read().unwrap(), b, &l.items, l.current_gold)),
         lanes,
-        enemies: enemies.iter().take(ROWS).map(|p| Enemy {
+        enemies: rows.iter().take(ROWS).map(|p| Enemy {
             name: p.summoner_name.clone(),
             spells: p.live.as_ref().map_or([0, 0], |l| [l.spell1_id, l.spell2_id]),
         }).collect(),
@@ -304,11 +419,14 @@ impl Timers {
 
     pub fn clear(&mut self) { *self = Timers::default(); }
 
-    /// Starts the timer, or cancels it if it is already running.
-    pub fn toggle(&mut self, enemy: &str, spell: i64, now: f64) {
-        let key = (enemy.to_string(), spell);
-        if self.ready_at.remove(&key).is_some() { return; }
-        if let Some(cd) = spell_cooldown(spell) { self.ready_at.insert(key, now + cd); }
+    /// Starts the timer. One that is already running keeps its time.
+    pub fn start(&mut self, enemy: &str, spell: i64, now: f64) {
+        let Some(cd) = spell_cooldown(spell) else { return };
+        self.ready_at.entry((enemy.to_string(), spell)).or_insert(now + cd);
+    }
+
+    pub fn cancel(&mut self, enemy: &str, spell: i64) {
+        self.ready_at.remove(&(enemy.to_string(), spell));
     }
 
     pub fn remaining(&self, enemy: &str, spell: i64, now: f64) -> Option<f64> {
@@ -342,26 +460,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timers_toggle_expire_and_reset() {
+    fn timers_start_cancel_expire_and_reset() {
         let mut t = Timers::default();
-        t.toggle("a", 4, 100.0);
+        t.start("a", 4, 100.0);
+        t.start("a", 4, 105.0); // pinged again
         assert_eq!(t.remaining("a", 4, 160.0), Some(240.0));
         assert_eq!(t.remaining("b", 4, 160.0), None);
-        t.toggle("a", 4, 170.0);
+        t.cancel("a", 4);
         assert_eq!(t.remaining("a", 4, 170.0), None);
-        t.toggle("a", 4, 200.0);
+        t.start("a", 4, 200.0);
         t.sync(501.0);
         assert_eq!(t.remaining("a", 4, 200.0), None);
-        t.toggle("a", 4, 900.0);
+        t.start("a", 4, 900.0);
         t.sync(900.0);
         t.sync(5.0); // next game
         assert_eq!(t.remaining("a", 4, 901.0), None);
     }
 
     #[test]
+    fn a_game_without_lanes_is_compared_with_the_usual_one() {
+        let game = |champion_id: i64, position: &str| -> MatchHistoryEntry {
+            serde_json::from_value(serde_json::json!({
+                "game_id": 1, "champion_id": champion_id, "queue_id": 420, "game_mode": "CLASSIC", "win": true,
+                "kills": 0, "deaths": 0, "assists": 0, "duration_secs": 1800, "timestamp": 0, "cs": 0,
+                "vision_score": 0, "gold_earned": 0, "total_damage": 0, "position": position,
+            })).unwrap()
+        };
+        let me = |position: &str| -> LiveGamePlayer {
+            serde_json::from_value(serde_json::json!({
+                "champion_id": 122, "summoner_name": "Ana", "rank": "", "puuid": "", "position": position,
+                "smurf": null, "ranked_wins": 0, "ranked_losses": 0, "ranked_win_rate": 0.0, "streak": 0,
+                "champ_games": 0, "champ_wins": 0, "champ_kda": 0.0, "live": null,
+            })).unwrap()
+        };
+        let history = [game(122, "TOP"), game(99, "MIDDLE"), game(99, "MIDDLE")];
+        assert_eq!(bench_lane(&me("JUNGLE"), "CLASSIC", &history), Some(1));
+        assert_eq!(bench_lane(&me(""), "PRACTICETOOL", &history), Some(0));
+        assert_eq!(bench_lane(&me(""), "PRACTICETOOL", &history[1..]), Some(2));
+        assert_eq!(bench_lane(&me(""), "PRACTICETOOL", &[]), Some(2));
+        assert_eq!(bench_lane(&me(""), "ARAM", &history), None);
+    }
+
+    #[test]
     fn smite_is_not_timed() {
         let mut t = Timers::default();
-        t.toggle("a", 11, 0.0);
+        t.start("a", 11, 0.0);
         assert_eq!(t.remaining("a", 11, 1.0), None);
         assert_eq!(spell_cooldown(12), Some(300.0));
     }
@@ -380,8 +523,47 @@ mod tests {
     #[test]
     fn items_count_in_full_once_the_catalog_is_known() {
         assert_eq!(item_value(-1, 325.0), 325.0);
-        ITEM_TOTALS.write().unwrap().insert(6672, 3000.0);
+        ITEMS.write().unwrap().insert(6672, Item { total: 3000.0, from: vec![] });
         assert_eq!(item_value(6672, 325.0), 3000.0);
+    }
+
+    #[test]
+    fn the_next_item_counts_the_parts_in_the_bag() {
+        let item = |total: f64, from: &[i64]| Item { total, from: from.to_vec() };
+        let items = HashMap::from([(1, item(300.0, &[])), (2, item(1100.0, &[1, 5])), (3, item(1600.0, &[2])),
+            (5, item(300.0, &[])), (10, item(3000.0, &[5, 5])), (11, item(2800.0, &[]))]);
+        let build = ChampionBuild { runes: None, summoner_spells: None, starter_items: vec![], core_items: vec![10, 11],
+            boots: vec![2], skill_order: vec![], skill_levels: vec![] };
+        // Plain boots in the bag: 1100 - 300, minus the gold in hand.
+        assert_eq!(build_steps(&items, &build, &[1], 200.0), [(2, Step::Next(600.0)), (10, Step::Later), (11, Step::Later)]);
+        // The upgraded boots count as the boots; one of the two parts is held.
+        assert_eq!(build_steps(&items, &build, &[3, 5], 0.0), [(2, Step::Owned), (10, Step::Next(2700.0)), (11, Step::Later)]);
+        assert_eq!(build_steps(&items, &build, &[2], 5000.0)[1], (10, Step::Next(0.0)));
+    }
+
+    #[test]
+    fn spell_rows_follow_the_scoreboard() {
+        // As the practice tool lists them: Maokai, Yunara, Wukong.
+        let player = |champion: i64, position: &str, slot: usize| -> LiveGamePlayer {
+            serde_json::from_value(serde_json::json!({
+                "champion_id": champion, "summoner_name": "", "rank": "", "puuid": "", "position": position, "smurf": null,
+                "ranked_wins": 0, "ranked_losses": 0, "ranked_win_rate": 0.0, "streak": 0, "champ_games": 0, "champ_wins": 0,
+                "champ_kda": 0.0, "history_games": 0, "premade_group": null,
+                "live": { "kills": 0, "deaths": 0, "assists": 0, "cs": 0, "level": 1, "current_gold": 0.0, "total_gold": 0.0,
+                    "items": [], "spell1_id": 4, "spell2_id": 14, "slot": slot },
+            })).unwrap()
+        };
+        let team = [player(62, "TOP", 9), player(804, "BOTTOM", 7), player(57, "JUNGLE", 5)];
+        let ids = |players: Vec<&LiveGamePlayer>| players.iter().map(|p| p.champion_id).collect::<Vec<_>>();
+        assert_eq!(ids(in_scoreboard_order(&team)), [57, 804, 62]);
+        assert_eq!(ids(in_lane_order(&team)), [62, 57, 804]);
+    }
+
+    #[test]
+    fn ranks_go_around() {
+        assert_eq!((next_tier("", false), next_tier("", true)), ("IRON", "CHALLENGER"));
+        assert_eq!((next_tier("CHALLENGER", false), next_tier("IRON", true)), ("", ""));
+        for (id, _) in TIERS { assert!(TABLES.tiers.contains_key(id)); }
     }
 
     #[test]

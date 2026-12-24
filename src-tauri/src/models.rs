@@ -96,6 +96,7 @@ pub struct AppState {
     pub recording: RecordingStatus,
     pub region: String,
     #[serde(skip)]
+    /// "panel" follows the native panel (Windows only).
     pub overlay_position: String,
     /// "auto" | "D" | "F" | "off". Which key Flash goes on when we apply
     /// spells; OP.GG reports the most common order, which is not the user's.
@@ -114,6 +115,8 @@ pub struct AppState {
     pub hud_supported: bool,
     pub hud: crate::hud::HudConfig,
     pub hud_editing: bool,
+    /// The game was last seen in exclusive full screen, which hides the HUD.
+    pub game_fullscreen: bool,
 }
 
 // --- Post-game stats ---
@@ -260,7 +263,7 @@ impl Default for AppState {
             recording_permission: false,
             recording: RecordingStatus::default(),
             region: "euw".to_string(),
-            overlay_position: "top-left".to_string(),
+            overlay_position: if cfg!(windows) { "panel" } else { "top-left" }.to_string(),
             flash_key: "auto".to_string(),
             flash_key_detected: None,
             matchup: None,
@@ -269,6 +272,7 @@ impl Default for AppState {
             hud_supported: cfg!(windows),
             hud: Default::default(),
             hud_editing: false,
+            game_fullscreen: false,
         }
     }
 }
@@ -788,6 +792,9 @@ pub struct LivePlayerStats {
     pub spell2_id: i64,
     #[serde(default)]
     pub ward_score: f64,
+    /// Place in the list the game reports, which is the scoreboard's order.
+    #[serde(default)]
+    pub slot: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

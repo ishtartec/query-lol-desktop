@@ -226,16 +226,58 @@ pub async fn get_gameflow_phase(creds: &LcuCredentials) -> Result<String, String
 }
 
 pub async fn get_current_summoner(creds: &LcuCredentials) -> Result<LcuSummoner, String> {
-    let client = lcu_client();
-    let resp = client
-        .get(lcu_url(creds, "/lol-summoner/v1/current-summoner"))
-        .header("Authorization", auth_header(&creds.password))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to get summoner: {}", e))?;
+    logged_in(get_json(creds, "/lol-summoner/v1/current-summoner").await?)
+}
 
-    resp.json().await
-        .map_err(|e| format!("Failed to parse summoner: {}", e))
+/// While the client starts up it answers before anyone is logged in, with an
+/// error body or an empty name. Taking that as the player left the app without
+/// name, rank and history (and so without the HUD) until it was restarted.
+fn logged_in(raw: serde_json::Value) -> Result<LcuSummoner, String> {
+    let mut summoner: LcuSummoner = serde_json::from_value(raw)
+        .map_err(|e| format!("Failed to parse summoner: {}", e))?;
+    summoner.game_name = summoner.game_name.filter(|n| !n.is_empty())
+        .or(summoner.display_name.take().filter(|n| !n.is_empty()));
+    if summoner.game_name.is_none() { return Err("Nobody is logged in yet".into()); }
+    Ok(summoner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn bot(champion_id: i64, team: &str, cs: i64) -> Bot {
+        let stats = LivePlayerStats {
+            slot: 0,
+            kills: 0, deaths: 0, assists: 0, cs, level: 1, current_gold: 0.0, total_gold: 0.0,
+            items: vec![], spell1_id: 4, spell2_id: 14, ward_score: 0.0,
+        };
+        Bot { champion_id, name: "Karma".into(), team: team.into(), position: "UTILITY".into(), stats }
+    }
+
+    #[test]
+    fn bots_join_their_side_once() {
+        let mut live = LiveGameState {
+            queue_id: 0, queue_name: String::new(), allies: vec![], enemies: vec![],
+            live_data: None, recommended_build: None, recommended_alternatives: None,
+        };
+        // The same champion on both sides, polled twice.
+        for cs in [1, 7] {
+            place_bots(&mut live, vec![bot(43, "ORDER", cs), bot(43, "CHAOS", cs + 1)], "CHAOS");
+        }
+        assert_eq!((live.allies.len(), live.enemies.len()), (1, 1));
+        assert_eq!(live.allies[0].live.as_ref().unwrap().cs, 8);
+        assert_eq!(live.enemies[0].live.as_ref().unwrap().cs, 7);
+        assert_eq!(live.enemies[0].position, "UTILITY");
+    }
+
+    #[test]
+    fn waits_for_the_login() {
+        assert!(logged_in(json!({"errorCode": "RPC_ERROR", "httpStatus": 404, "message": "You are not logged in."})).is_err());
+        assert!(logged_in(json!({"gameName": "", "displayName": "", "summonerId": 0})).is_err());
+        assert_eq!(logged_in(json!({"gameName": "Ana", "displayName": "", "summonerId": 1})).unwrap().game_name.unwrap(), "Ana");
+        assert_eq!(logged_in(json!({"displayName": "Ana"})).unwrap().game_name.unwrap(), "Ana");
+    }
 }
 
 pub async fn get_champ_select_session(creds: &LcuCredentials) -> Result<ChampSelectSession, String> {
@@ -1978,6 +2020,48 @@ fn live_client_url(path: &str) -> String {
 }
 
 /// Fetch all live game data and update the LiveGameState with real-time stats.
+/// A bot as the running game reports it.
+struct Bot {
+    champion_id: i64,
+    name: String,
+    team: String,
+    position: String,
+    stats: LivePlayerStats,
+}
+
+/// The client's roster leaves out the bots of custom games and the practice
+/// tool. They go by champion, unique within a team, since both teams can
+/// field a bot of the same name.
+fn place_bots(live: &mut LiveGameState, bots: Vec<Bot>, my_team: &str) {
+    for bot in bots {
+        let side = if bot.team == my_team { &mut live.allies } else { &mut live.enemies };
+        let known = side.iter().position(|p| p.puuid.is_empty() && p.champion_id == bot.champion_id);
+        let i = known.unwrap_or_else(|| {
+            side.push(LiveGamePlayer {
+                champion_id: bot.champion_id,
+                summoner_name: bot.name,
+                rank: String::new(),
+                puuid: String::new(),
+                position: String::new(),
+                smurf: None,
+                ranked_wins: 0,
+                ranked_losses: 0,
+                ranked_win_rate: 0.0,
+                streak: 0,
+                champ_games: 0,
+                champ_wins: 0,
+                champ_kda: 0.0,
+                history_games: 0,
+                premade_group: None,
+                live: None,
+            });
+            side.len() - 1
+        });
+        if !bot.position.is_empty() { side[i].position = bot.position; }
+        side[i].live = Some(bot.stats);
+    }
+}
+
 pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) -> Result<(), String> {
     let client = lcu_client(); // reuse — accepts self-signed certs
 
@@ -2005,6 +2089,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
     let mut player_stats: std::collections::HashMap<String, LivePlayerStats> = std::collections::HashMap::new();
     let mut player_teams: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut player_positions: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut bots: Vec<Bot> = vec![];
     // Display champion name per player, keyed by `name_key` (events name
     // players inconsistently: game name alone or the full Riot ID).
     let mut player_champs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -2020,7 +2105,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
     let mut my_trace: Option<crate::mistakes::TraceSample> = None;
 
     if let Some(players) = players {
-        for p in players {
+        for (slot, p) in players.iter().enumerate() {
             let name = p.get("riotIdGameName")
                 .or_else(|| p.get("summonerName"))
                 .and_then(|v| v.as_str())
@@ -2039,7 +2124,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 });
             }
             let team = p.get("team").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let position = p.get("position").and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
+            let position = normalize_position(p.get("position").and_then(|v| v.as_str()).unwrap_or(""));
 
             let scores = p.get("scores").unwrap_or(&serde_json::Value::Null);
             let kills = scores.get("kills").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -2080,7 +2165,8 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 .unwrap_or(0.0);
             // Item value only: gold in hand is known for the local player alone,
             // so adding it would inflate every gold comparison in our favour.
-            let total_gold = items_gold;
+            // The sum of no items is -0.0, which would show as "-0".
+            let total_gold = items_gold + 0.0;
 
             let spell1 = p.get("summonerSpells")
                 .and_then(|s| s.get("summonerSpellOne"))
@@ -2105,17 +2191,26 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 String::new()
             };
 
-            player_stats.insert(name.clone(), LivePlayerStats {
+            let stats = LivePlayerStats {
+                slot,
                 kills, deaths, assists, cs, level, current_gold, total_gold, items,
                 spell1_id: s1,
                 spell2_id: s2,
                 ward_score,
-            });
+            };
+            if p.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false) {
+                let raw_name = p.get("rawChampionName").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(champion_id) = crate::hud::champion_id(raw_name) {
+                    bots.push(Bot { champion_id, name: name.clone(), team: team.clone(), position: resolved_pos.clone(), stats });
+                }
+            } else {
+                player_stats.insert(name.clone(), stats);
+            }
             if let Some(champ) = p.get("championName").and_then(|v| v.as_str()) {
                 player_champs.insert(name_key(&name), champ.to_string());
             }
             player_teams.insert(name.clone(), team);
-            if !resolved_pos.is_empty() {
+            if !resolved_pos.is_empty() && !p.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false) {
                 player_positions.insert(name, resolved_pos);
             }
         }
@@ -2142,6 +2237,11 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
             }
         }
     }
+
+    let bot_side = player_teams.iter()
+        .find(|(name, _)| !active_name.is_empty() && name_key(name) == active_name)
+        .map(|(_, team)| team.clone());
+    if let Some(mine) = bot_side { place_bots(live_state, bots, &mine); }
 
     // Calculate gold totals from matched players (allies/enemies already known)
     let ally_gold: f64 = live_state.allies.iter()
