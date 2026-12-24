@@ -347,7 +347,6 @@ interface AppState {
   ban_phase_active: boolean;
   auto_apply: boolean;
   tts_enabled: boolean;
-  tts_voice: string;
   record_games: boolean;
   match_found_notify: boolean;
   recording_supported: boolean;
@@ -2330,62 +2329,14 @@ const TIER_OPTIONS = [["", t("My rank")], ["IRON", t("Iron")], ["BRONZE", t("Bro
   ["EMERALD", t("Emerald")], ["DIAMOND", t("Diamond")], ["MASTER", t("Master")], ["GRANDMASTER", t("Grandmaster")], ["CHALLENGER", t("Challenger")],
 ].map(([value, label]) => ({ value, label }));
 
-/** A cue in the player's language, and in English for computers without a
- *  voice that can read it. */
+/** A cue in the player's language; the English text tells the backend which. */
 function speak(key: string, args: string[], test = false, englishArgs = args) {
   const english = key.replace(/\{(\d)\}/g, (_, i) => englishArgs[+i] ?? "");
   invoke("speak", { text: t(key, ...args), english, test }).catch(() => {});
 }
 
-interface VoiceChoice { id: string; name: string; bytes: number }
-
-function VoicePicker({ voice }: { voice: string }) {
-  const [voices, setVoices] = useState<VoiceChoice[] | null>(null);
-  const [download, setDownload] = useState<{ name: string; percent: number } | null>(null);
-  const [failed, setFailed] = useState("");
-  const load = () => invoke<VoiceChoice[]>("list_voices").then(setVoices).catch(() => setVoices([]));
-  useEffect(() => { load(); }, []);
-  useEffect(() => {
-    const unlisten = listen<number>("voice-download", (e) => setDownload(d => d && { ...d, percent: e.payload }));
-    return () => { unlisten.then(off => off()); };
-  }, []);
-  if (!voices) return null;
-  const test = () => speak("{0} spawning in 30 seconds", [t("Baron")], true, ["Baron"]);
-  const ready = voices.filter(v => v.bytes === 0);
-  const choose = async (id: string) => {
-    const v = voices.find(v => v.id === id);
-    if (!v || download) return;
-    setFailed("");
-    if (v.bytes > 0) {
-      setDownload({ name: v.name, percent: 0 });
-      try { await invoke("download_voice", { voice: id }); }
-      catch (e) { setFailed(String(e)); return; }
-      finally { setDownload(null); load(); }
-    }
-    await invoke("set_tts_voice", { voice: id }).catch(() => {});
-    test();
-  };
-  const current = ready.find(v => v.id === voice)?.id ?? ready[0]?.id ?? "";
-  const hint = download ? t("Downloading {0}: {1}%", download.name, download.percent)
-    : failed ? t("The download failed: {0}", failed)
-    : ready.length === 0 ? t("Windows has no voice in this language: pick one to download, or cues are in English") : null;
-  return (
-    <div className="settings-row">
-      <span className="settings-row-label">{t("Voice")}
-        {hint && <span className="settings-row-hint" role="status">{hint}</span>}
-      </span>
-      {voices.length > 0 && <Select label={t("Voice")} value={current}
-        options={[...(current ? [] : [{ value: "", label: t("In English") }]),
-          ...voices.map(v => ({ value: v.id, label: v.id === "alpha" ? t("Alpha (Japanese)") : v.bytes > 0 ? t("{0} · download {1} MB", v.name, Math.round(v.bytes / 1e6)) : v.name }))]}
-        onChange={choose} />}
-      <button type="button" className="q-btn q-btn-secondary" disabled={!!download} onClick={test}>{t("Listen")}</button>
-    </div>
-  );
-}
-
 /** Settings live behind the gear instead of a toolbar row on every screen. */
 function SettingsMenu({ state }: { state: AppState }) {
-  const [overlayPos, setOverlayPos] = useState(state.overlay_position);
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
   const set = (cmd: string, args: Record<string, unknown>) => invoke(cmd, args).catch(() => {});
@@ -2415,7 +2366,11 @@ function SettingsMenu({ state }: { state: AppState }) {
             <h4 className="q-label">{t("In game")}</h4>
             <Toggle label={t("Voice cues")} hint={t("Recall ready, objective spawns, wards")}
               checked={state.tts_enabled} onChange={() => set("set_tts_enabled", { enabled: !state.tts_enabled })} />
-            {state.tts_enabled && <VoicePicker voice={state.tts_voice} />}
+            <div className="settings-row">
+              <span className="settings-row-label">{t("Voice")} <span className="settings-row-hint">{t("Alpha (Japanese)")}</span></span>
+              <button type="button" className="q-btn q-btn-secondary"
+                onClick={() => speak("{0} spawning in 30 seconds", [t("Baron")], true, ["Baron"])}>{t("Listen")}</button>
+            </div>
             <div className="settings-row">
               <span className="settings-row-label">{t("Flash key")}</span>
               <Segmented label={t("Flash key")} size="sm" value={state.flash_key}
@@ -2428,8 +2383,8 @@ function SettingsMenu({ state }: { state: AppState }) {
             </div>
             <div className="settings-row">
               <span className="settings-row-label">{t("TAB overlay")} <span className="settings-row-hint">{t("hold TAB")}</span></span>
-              <Select label={t("Overlay position")} value={overlayPos} options={OVERLAY_POSITIONS.filter(o => o.value !== "panel" || state.hud_supported)}
-                onChange={(position) => { setOverlayPos(position); set("set_overlay_position", { position }); }} />
+              <Select label={t("Overlay position")} value={state.overlay_position} options={OVERLAY_POSITIONS.filter(o => o.value !== "panel" || state.hud_supported)}
+                onChange={(position) => set("set_overlay_position", { position })} />
             </div>
             {state.hud_supported && (
               <>
@@ -2479,7 +2434,7 @@ function App() {
     draft: null, ranked: null, lp_history: [], ban_suggestions: [], prediction: null,
     match_history: [], live_game: null, post_game: null,
     game_mode: "classic", aram_bench: [], advice: null, ban_phase_active: false,
-    auto_apply: true, tts_enabled: false, tts_voice: "", record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
+    auto_apply: true, tts_enabled: false, record_games: false, match_found_notify: true, recording_supported: false, recording_permission: false, recording: { active: false, error: null }, region: "euw", flash_key: "auto", flash_key_detected: null,
     game_goal: null, goal_history: [],
     hud_supported: false, hud: { panel: true, items: true, gold: true, spells: true, tips: true, tier: "", placed: false }, overlay_position: "top-left", hud_editing: false, game_fullscreen: false,
   });
@@ -2490,8 +2445,6 @@ function App() {
   const [updateAvailable, setUpdateAvailable] = useState<{ version: string; update: Awaited<ReturnType<typeof check>> } | null>(null);
   const [updating, setUpdating] = useState(false);
   const errorTimeout = useRef<number | null>(null);
-  // The backend does not report the overlay position (it is not persisted),
-  // so the menu keeps it here; the backend starts at top-left too.
   const recordings = useRecordings();
   const [watching, setWatching] = useState<{ id: string; at?: number } | null>(null);
   const [champMap, setChampMap] = useState<ChampionMap>({});

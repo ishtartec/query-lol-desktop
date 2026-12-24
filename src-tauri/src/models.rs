@@ -83,7 +83,6 @@ pub struct AppState {
     pub aram_bench: Vec<AramBenchChampion>,
     pub auto_apply: bool,
     pub tts_enabled: bool,
-    pub tts_voice: String,
     pub language: String,
     /// Record games to disk (macOS only; off until the user opts in, since
     /// it triggers the Screen Recording permission prompt).
@@ -97,7 +96,6 @@ pub struct AppState {
     pub recording_permission: bool,
     pub recording: RecordingStatus,
     pub region: String,
-    #[serde(skip)]
     /// "panel" follows the native panel (Windows only).
     pub overlay_position: String,
     /// "auto" | "D" | "F" | "off". Which key Flash goes on when we apply
@@ -259,7 +257,6 @@ impl Default for AppState {
             aram_bench: vec![],
             auto_apply: true,
             tts_enabled: false,
-            tts_voice: String::new(),
             language: String::new(),
             record_games: false,
             match_found_notify: true,

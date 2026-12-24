@@ -135,7 +135,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Recall optimizer** — checks your current gold against the next reachable item from your build. Shows `1300g Lost Chapter` or pulses gold with `B Lost Chapter` when you can afford it
 - **Wave state advisor** — during lane phase, recommends an action based on your CS diff vs lane opponent: *Push prio · roam* / *Push wave* / *Hold wave* / *Last-hit safe* / *Freeze cerca torre*
 - **Vision target advisor** — compares your ward score against the Gold-elo benchmark for your role (SUP 1.5/min, JNG 0.9/min, others 0.6/min). Soft red warning when you're <70% of target
-- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Spoken in the interface language with any voice installed in Windows, chosen in the settings menu with a button to hear it; or with a free human-sounding voice ([Piper](https://github.com/rhasspy/piper), offline, ~60 MB) the app downloads when you pick it; Portuguese and Spanish also have Alpha, a Japanese voice with a strong accent ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), recorded cues without names); in English when there is no voice for that language (macOS uses `say`). Currently speaks:
+- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Spoken in the interface language by Alpha, a Japanese voice with a strong accent ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), recorded cues without champion or item names); macOS uses `say`. The settings have a button to hear it. Currently speaks:
   - *"Caitlyn completed Wit's End"* when an enemy buys a ≥2500g item (60s cooldown per item)
   - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
   - *"Place wards"* every 3 minutes if your vision score is <50% of target
@@ -178,7 +178,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Auto-apply toggle
 - Match found notification toggle (native notification when the ready check pops while QueryLoL is in the background; you still accept in the client)
 - Interface language: Portuguese, English, Spanish, French or German. Covers the app, the in-game panel and the voice cues
-- Voice cues toggle (TTS audio alerts during the game), and which voice reads them
+- Voice cues toggle (TTS audio alerts during the game), with a button to hear them
 - Record games toggle (macOS and Windows)
 - Flash key (auto-detected from your recent games, or forced to D / F)
 - Rank to compare your stats with (yours by default)

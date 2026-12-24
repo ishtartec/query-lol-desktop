@@ -1,9 +1,7 @@
-//! Alpha: a Japanese voice reading Portuguese and Spanish with a strong
+//! Alpha: a Japanese voice reading every language of the app with a strong
 //! accent. Her model (Kokoro's `jf_alpha`, Apache 2.0) is too slow to run
 //! during a game, so the cues are recorded in `voices/alpha`. They leave out
 //! champion and item names.
-
-pub const ID: &str = "alpha";
 
 macro_rules! cues {
     ($language:literal) => {
@@ -21,13 +19,14 @@ macro_rules! cues {
 
 type Cue = (&'static str, &'static [u8]);
 static PT: [Cue; 7] = cues!("pt");
+static EN: [Cue; 7] = cues!("en");
 static ES: [Cue; 7] = cues!("es");
+static FR: [Cue; 7] = cues!("fr");
+static DE: [Cue; 7] = cues!("de");
 
 fn cues(language: &str) -> &'static [Cue] {
-    match language { "pt" => &PT, "es" => &ES, _ => &[] }
+    match language { "pt" => &PT, "es" => &ES, "fr" => &FR, "de" => &DE, _ => &EN }
 }
-
-pub fn speaks(language: &str) -> bool { !cues(language).is_empty() }
 
 /// The recording for a cue, found by its English text.
 pub fn wav(english: &str, language: &str) -> Option<&'static [u8]> {
@@ -42,11 +41,13 @@ mod tests {
     fn every_cue_has_its_own_recording() {
         let spoken = ["Dragon spawning in 30 seconds", "Baron spawning in 30 seconds", "Voidgrubs spawning in 30 seconds",
             "Herald spawning in 30 seconds", "Recall ready, Trinity Force", "Place wards", "Garen completed Trinity Force"];
-        for language in ["pt", "es"] {
+        let mut all = std::collections::HashSet::new();
+        for language in crate::i18n::LANGUAGES {
             let found: std::collections::HashSet<_> = spoken.iter().map(|s| wav(s, language).expect(s).as_ptr()).collect();
             assert_eq!(found.len(), spoken.len());
+            all.extend(found);
             for (_, w) in cues(language) { assert_eq!((&w[..4], &w[8..12]), (&b"RIFF"[..], &b"WAVE"[..])); }
         }
-        assert!(wav("Place wards", "en").is_none());
+        assert_eq!(all.len(), spoken.len() * crate::i18n::LANGUAGES.len());
     }
 }

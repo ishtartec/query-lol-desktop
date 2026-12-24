@@ -5,8 +5,6 @@ mod hud;
 #[cfg(target_os = "windows")]
 mod alpha;
 mod i18n;
-#[cfg(target_os = "windows")]
-mod piper;
 #[cfg(windows)]
 mod hud_windows;
 mod lcu;
@@ -31,7 +29,6 @@ fn save_config(app: &tauri::AppHandle, s: &models::AppState) {
     cfg.region = s.region.clone();
     cfg.auto_apply = s.auto_apply;
     cfg.tts_enabled = s.tts_enabled;
-    cfg.tts_voice = s.tts_voice.clone();
     cfg.language = s.language.clone();
     cfg.record_games = s.record_games;
     cfg.match_found_notify = s.match_found_notify;
@@ -1483,40 +1480,8 @@ async fn speak(
 ) -> Result<(), String> {
     let s = state.lock().await;
     if s.tts_enabled || test == Some(true) {
-        tts::speak(&text, &english, i18n::code(), &s.tts_voice);
+        tts::speak(&text, &english, i18n::code());
     }
-    Ok(())
-}
-
-/// Installed voices of the interface language.
-#[tauri::command]
-async fn list_voices() -> Result<Vec<tts::Voice>, String> {
-    Ok(tts::voices(i18n::code()))
-}
-
-/// Emits `voice-download` with the percentage as it goes.
-#[tauri::command]
-async fn download_voice(voice: String, app_handle: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let shown = std::sync::atomic::AtomicU64::new(u64::MAX);
-        return piper::download(&voice, |done, total| {
-            let percent = done * 100 / total.max(1);
-            if shown.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
-                let _ = app_handle.emit("voice-download", percent);
-            }
-        }).await;
-    }
-    #[cfg(not(target_os = "windows"))]
-    { let _ = (voice, app_handle); Err("Not available on this system".into()) }
-}
-
-#[tauri::command]
-async fn set_tts_voice(voice: String, state: tauri::State<'_, SharedState>, app_handle: tauri::AppHandle) -> Result<(), String> {
-    let mut s = state.lock().await;
-    s.tts_voice = voice;
-    let _ = app_handle.emit("app-state-changed", s.clone());
-    save_config(&app_handle, &s);
     Ok(())
 }
 
@@ -1531,7 +1496,6 @@ async fn set_language(language: String, reload: bool, state: tauri::State<'_, Sh
     if !i18n::LANGUAGES.contains(&language.as_str()) { return Err(format!("Unknown language: {}", language)); }
     let mut s = state.lock().await;
     i18n::set(&language);
-    if s.language != language { s.tts_voice.clear(); }
     s.language = language;
     let _ = app_handle.emit("app-state-changed", s.clone());
     save_config(&app_handle, &s);
@@ -1697,7 +1661,11 @@ async fn set_overlay_position(
     state: tauri::State<'_, SharedState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    state.lock().await.overlay_position = position.clone();
+    {
+        let mut s = state.lock().await;
+        s.overlay_position = position.clone();
+        let _ = app_handle.emit("app-state-changed", s.clone());
+    }
     if position == "off" {
         show_overlay(&app_handle, false);
         return Ok(());
@@ -1869,9 +1837,6 @@ pub fn run() {
             set_flash_key,
             set_game_goal,
             speak,
-            list_voices,
-            download_voice,
-            set_tts_voice,
             get_language,
             set_language,
             list_capture_windows,
@@ -1888,8 +1853,6 @@ pub fn run() {
             get_matchup_record,
         ])
         .setup(|app| {
-            #[cfg(target_os = "windows")]
-            if let Ok(dir) = app.path().app_local_data_dir() { piper::set_dir(dir.join("voices")); }
             // A crash or forced quit mid-game leaves a video with no metadata.
             let rec_dir = recorder::recordings_dir(app.handle());
             std::thread::spawn(move || recorder::recover_orphans(&rec_dir));
@@ -1901,7 +1864,6 @@ pub fn run() {
                 s.region = cfg.region;
                 s.auto_apply = cfg.auto_apply;
                 s.tts_enabled = cfg.tts_enabled;
-                s.tts_voice = cfg.tts_voice;
                 i18n::set(&cfg.language);
                 s.language = cfg.language;
                 s.record_games = cfg.record_games;

@@ -913,10 +913,5 @@
  "Penta Kill": "Pentakill",
  "Multi Kill": "Multi-élimination",
  "Kept|many": "Conservées",
- "Downloading {0}: {1}%": "Téléchargement de {0} : {1}%",
- "The download failed: {0}": "Le téléchargement a échoué : {0}",
- "Windows has no voice in this language: pick one to download, or cues are in English": "Windows n'a pas de voix dans cette langue : choisissez-en une à télécharger, sinon les annonces sont en anglais",
- "In English": "En anglais",
- "{0} · download {1} MB": "{0} · télécharger {1} Mo",
  "Alpha (Japanese)": "Alpha (japonaise)"
 }

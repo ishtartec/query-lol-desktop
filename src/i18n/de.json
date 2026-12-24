@@ -913,10 +913,5 @@
  "Penta Kill": "Pentakill",
  "Multi Kill": "Mehrfachtötung",
  "Kept|many": "Behalten",
- "Downloading {0}: {1}%": "{0} wird geladen: {1} %",
- "The download failed: {0}": "Download fehlgeschlagen: {0}",
- "Windows has no voice in this language: pick one to download, or cues are in English": "Windows hat keine Stimme in dieser Sprache: Lade eine herunter, sonst sind die Ansagen auf Englisch",
- "In English": "Auf Englisch",
- "{0} · download {1} MB": "{0} · {1} MB laden",
  "Alpha (Japanese)": "Alpha (Japanisch)"
 }
