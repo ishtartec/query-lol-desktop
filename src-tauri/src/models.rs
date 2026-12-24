@@ -778,6 +778,16 @@ pub struct LiveGamePlayer {
     pub live: Option<LivePlayerStats>,
 }
 
+/// Seconds a summoner spell takes to come back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Cooldown {
+    /// From what the game shows: the spell, the boots and the level.
+    pub full: f64,
+    /// With what the game does not show: the Cosmic Insight rune and the top
+    /// lane quest. The same as `full` when the player cannot have them.
+    pub earliest: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LivePlayerStats {
     pub kills: i64,
@@ -792,6 +802,9 @@ pub struct LivePlayerStats {
     pub spell2_id: i64,
     #[serde(default)]
     pub ward_score: f64,
+    /// Cooldown of each spell if used now; None for the ones not timed.
+    #[serde(default)]
+    pub spell_cooldowns: [Option<Cooldown>; 2],
     /// Place in the list the game reports, which is the scoreboard's order.
     #[serde(default)]
     pub slot: usize,

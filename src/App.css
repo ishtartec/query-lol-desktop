@@ -680,7 +680,8 @@
 .mh-ago { font-size: 12px; color: var(--text-muted); width: 64px; text-align: right; flex-shrink: 0; }
 
 /* === Live Game === */
-.lg-layout { flex: 1; animation: slideUp 0.25s ease; display: flex; flex-direction: column; gap: 16px; }
+.lg-layout { flex: 1; min-height: 0; overflow-y: auto; animation: slideUp 0.25s ease; display: flex; flex-direction: column; gap: 16px; }
+.lg-layout > * { flex-shrink: 0; }
 
 /* Top row: time, team gold, objectives. */
 .lg-state { display: grid; grid-template-columns: 190px minmax(0, 1fr) 250px; gap: 16px; }

@@ -248,7 +248,7 @@ mod tests {
 
     fn bot(champion_id: i64, team: &str, cs: i64) -> Bot {
         let stats = LivePlayerStats {
-            slot: 0,
+            slot: 0, spell_cooldowns: [None; 2],
             kills: 0, deaths: 0, assists: 0, cs, level: 1, current_gold: 0.0, total_gold: 0.0,
             items: vec![], spell1_id: 4, spell2_id: 14, ward_score: 0.0,
         };
@@ -2191,8 +2191,14 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 String::new()
             };
 
+            // Only the trees are reported for other players, not the runes.
+            let inspiration = ["primaryRuneTree", "secondaryRuneTree"].iter()
+                .any(|tree| p["runes"][*tree]["id"].as_i64() == Some(8300));
+            let spell_cooldowns = [s1, s2].map(|spell| crate::hud::spell_cooldown(spell, level, &items, inspiration, position == "TOP", game_time));
+
             let stats = LivePlayerStats {
                 slot,
+                spell_cooldowns,
                 kills, deaths, assists, cs, level, current_gold, total_gold, items,
                 spell1_id: s1,
                 spell2_id: s2,

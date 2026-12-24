@@ -2,7 +2,7 @@
 //! shows, where things sit on screen, and the spell timers. No drawing here,
 //! so all of it can be tested without a window.
 
-use crate::models::{AppState, ConnectionStatus, LiveGamePlayer, MatchHistoryEntry, ChampionBuild};
+use crate::models::{AppState, ConnectionStatus, LiveGamePlayer, MatchHistoryEntry, ChampionBuild, Cooldown};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
@@ -29,9 +29,36 @@ static TABLES: LazyLock<GameTables> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../src/game-data.json")).expect("src/game-data.json is valid")
 });
 
-/// Base cooldown, or None for spells not worth timing (Smite, unknown).
-pub fn spell_cooldown(spell_id: i64) -> Option<f64> {
-    TABLES.spell_cooldowns.get(&spell_id).copied()
+const TELEPORT: i64 = 12;
+/// When Teleport becomes Unleashed Teleport, in game time.
+const UNLEASHED_AT: f64 = 600.0;
+/// What the top lane quest takes off Unleashed Teleport (patch 26.19). The
+/// game does not report who has finished it.
+const TOP_QUEST_CUT: f64 = 30.0;
+/// Summoner spell haste of Ionian Boots of Lucidity, their upgrade, and the
+/// Cosmic Insight rune.
+const BOOTS_HASTE: [(i64, f64); 2] = [(3158, 10.0), (3171, 20.0)];
+const INSIGHT_HASTE: f64 = 18.0;
+
+/// Cooldown of a spell used now, or None for the ones not worth timing
+/// (Smite, unknown). `inspiration` is whether the player has that rune tree.
+pub fn spell_cooldown(spell: i64, level: i64, items: &[i64], inspiration: bool, top: bool, game_time: f64) -> Option<Cooldown> {
+    let unleashed = spell == TELEPORT && game_time >= UNLEASHED_AT;
+    let base = if unleashed {
+        // 330 s at level 1 down to 240 s at level 18.
+        330.0 - 90.0 * (level.clamp(1, 18) - 1) as f64 / 17.0
+    } else {
+        *TABLES.spell_cooldowns.get(&spell)?
+    };
+    let boots = BOOTS_HASTE.iter().filter(|(id, _)| items.contains(id)).map(|(_, haste)| *haste).fold(0.0, f64::max);
+    let with = |base: f64, haste: f64| base * 100.0 / (100.0 + haste);
+    Some(Cooldown {
+        full: with(base, boots),
+        earliest: with(
+            if unleashed && top { base - TOP_QUEST_CUT } else { base },
+            if inspiration { boots + INSIGHT_HASTE } else { boots },
+        ),
+    })
 }
 
 // --- Full item prices ---
@@ -247,6 +274,7 @@ pub struct Lane {
 pub struct Enemy {
     pub name: String,
     pub spells: [i64; 2],
+    pub cooldowns: [Option<Cooldown>; 2],
 }
 
 #[derive(Debug, Clone)]
@@ -396,16 +424,17 @@ pub fn view(s: &AppState) -> Option<View> {
         enemies: rows.iter().take(ROWS).map(|p| Enemy {
             name: p.summoner_name.clone(),
             spells: p.live.as_ref().map_or([0, 0], |l| [l.spell1_id, l.spell2_id]),
+            cooldowns: p.live.as_ref().map_or([None; 2], |l| l.spell_cooldowns),
         }).collect(),
     })
 }
 
 // --- Spell timers ---
 
-/// When each enemy spell is back, in game time.
+/// When each enemy spell is back, in game time: at the earliest, and for sure.
 #[derive(Default)]
 pub struct Timers {
-    ready_at: HashMap<(String, i64), f64>,
+    ready_at: HashMap<(String, i64), Cooldown>,
     last_seen: f64,
 }
 
@@ -414,23 +443,28 @@ impl Timers {
     pub fn sync(&mut self, now: f64) {
         if now + 10.0 < self.last_seen { self.ready_at.clear(); }
         self.last_seen = now;
-        self.ready_at.retain(|_, ready| *ready > now);
+        self.ready_at.retain(|_, ready| ready.full > now);
     }
 
     pub fn clear(&mut self) { *self = Timers::default(); }
 
     /// Starts the timer. One that is already running keeps its time.
-    pub fn start(&mut self, enemy: &str, spell: i64, now: f64) {
-        let Some(cd) = spell_cooldown(spell) else { return };
-        self.ready_at.entry((enemy.to_string(), spell)).or_insert(now + cd);
+    pub fn start(&mut self, enemy: &str, spell: i64, cooldown: Option<Cooldown>, now: f64) {
+        let Some(cd) = cooldown else { return };
+        self.ready_at.entry((enemy.to_string(), spell)).or_insert(Cooldown { full: now + cd.full, earliest: now + cd.earliest });
     }
 
     pub fn cancel(&mut self, enemy: &str, spell: i64) {
         self.ready_at.remove(&(enemy.to_string(), spell));
     }
 
-    pub fn remaining(&self, enemy: &str, spell: i64, now: f64) -> Option<f64> {
-        self.ready_at.get(&(enemy.to_string(), spell)).map(|r| r - now).filter(|r| *r > 0.0)
+    /// What to write on the spell. A "?" marks a time that counts on a rune
+    /// or quest the enemy may not have; alone, the spell may be back already.
+    pub fn label(&self, enemy: &str, spell: i64, now: f64) -> Option<String> {
+        let ready = self.ready_at.get(&(enemy.to_string(), spell)).filter(|r| r.full > now)?;
+        Some(if ready.earliest == ready.full { clock(ready.full - now) }
+            else if ready.earliest > now { format!("{}?", clock(ready.earliest - now)) }
+            else { "?".to_string() })
     }
 }
 
@@ -462,19 +496,20 @@ mod tests {
     #[test]
     fn timers_start_cancel_expire_and_reset() {
         let mut t = Timers::default();
-        t.start("a", 4, 100.0);
-        t.start("a", 4, 105.0); // pinged again
-        assert_eq!(t.remaining("a", 4, 160.0), Some(240.0));
-        assert_eq!(t.remaining("b", 4, 160.0), None);
+        let flash = spell_cooldown(4, 1, &[], false, false, 0.0);
+        t.start("a", 4, flash, 100.0);
+        t.start("a", 4, flash, 105.0); // pinged again
+        assert_eq!(t.label("a", 4, 160.0).as_deref(), Some("4:00"));
+        assert_eq!(t.label("b", 4, 160.0), None);
         t.cancel("a", 4);
-        assert_eq!(t.remaining("a", 4, 170.0), None);
-        t.start("a", 4, 200.0);
+        assert_eq!(t.label("a", 4, 170.0), None);
+        t.start("a", 4, flash, 200.0);
         t.sync(501.0);
-        assert_eq!(t.remaining("a", 4, 200.0), None);
-        t.start("a", 4, 900.0);
+        assert_eq!(t.label("a", 4, 200.0), None);
+        t.start("a", 4, flash, 900.0);
         t.sync(900.0);
         t.sync(5.0); // next game
-        assert_eq!(t.remaining("a", 4, 901.0), None);
+        assert_eq!(t.label("a", 4, 901.0), None);
     }
 
     #[test]
@@ -503,10 +538,37 @@ mod tests {
 
     #[test]
     fn smite_is_not_timed() {
+        assert_eq!(spell_cooldown(11, 1, &[], false, false, 0.0), None);
         let mut t = Timers::default();
-        t.start("a", 11, 0.0);
-        assert_eq!(t.remaining("a", 11, 1.0), None);
-        assert_eq!(spell_cooldown(12), Some(300.0));
+        t.start("a", 11, None, 0.0);
+        assert_eq!(t.label("a", 11, 1.0), None);
+    }
+
+    #[test]
+    fn cooldowns_count_boots_level_and_a_possible_rune() {
+        let secs = |spell, level, items: &[i64], inspiration, time| {
+            spell_cooldown(spell, level, items, inspiration, false, time).map(|c| (c.full.round(), c.earliest.round())).unwrap()
+        };
+        assert_eq!(secs(4, 9, &[1001], false, 700.0), (300.0, 300.0));
+        assert_eq!(secs(4, 9, &[3158], false, 700.0), (273.0, 273.0));
+        assert_eq!(secs(4, 9, &[3171], false, 700.0), (250.0, 250.0));
+        assert_eq!(secs(4, 9, &[3158], true, 700.0), (273.0, 234.0));
+        // Teleport follows the level only once it is unleashed.
+        assert_eq!(secs(12, 6, &[], false, 599.0), (300.0, 300.0));
+        assert_eq!(secs(12, 1, &[], false, 600.0), (330.0, 330.0));
+        assert_eq!(secs(12, 20, &[], false, 600.0), (240.0, 240.0));
+        // A top laner may have finished the quest that shortens it.
+        assert_eq!(spell_cooldown(12, 18, &[], false, true, 900.0), Some(Cooldown { full: 240.0, earliest: 210.0 }));
+        assert_eq!(spell_cooldown(4, 18, &[], false, true, 900.0), Some(Cooldown { full: 300.0, earliest: 300.0 }));
+    }
+
+    #[test]
+    fn an_uncertain_timer_says_so() {
+        let mut t = Timers::default();
+        t.start("a", 4, spell_cooldown(4, 9, &[], true, false, 0.0), 0.0); // 254 s or 300 s
+        assert_eq!(t.label("a", 4, 200.0).as_deref(), Some("0:55?"));
+        assert_eq!(t.label("a", 4, 260.0).as_deref(), Some("?"));
+        assert_eq!(t.label("a", 4, 300.0), None);
     }
 
     #[test]

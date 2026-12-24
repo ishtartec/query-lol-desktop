@@ -822,13 +822,13 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                 let (x, y) = ((p.x - at.left) as f32, (p.y - at.top) as f32);
                 let hit = boxes.iter().find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
                 if let Some((v, e, slot)) = hit.and_then(|&(row, slot, _)| { let v = view.as_ref()?; Some((v, v.enemies.get(row)?, slot)) }) {
-                    if left { timers.start(&e.name, e.spells[slot], v.now()); } else { timers.cancel(&e.name, e.spells[slot]); }
+                    if left { timers.start(&e.name, e.spells[slot], e.cooldowns[slot], v.now()); } else { timers.cancel(&e.name, e.spells[slot]); }
                 }
             }
             let now = view.as_ref().map_or(0.0, View::now);
             let cells: Vec<Option<String>> = boxes.iter().map(|&(row, slot, _)| {
                 let e = view.as_ref()?.enemies.get(row)?;
-                timers.remaining(&e.name, e.spells[slot], now).map(hud::clock)
+                timers.label(&e.name, e.spells[slot], now)
             }).collect();
             spells.show(&mut gfx, at, format!("{editing} {cells:?} {:?}", cfg.grid), |g| {
                 for (&(row, slot, r), cell) in boxes.iter().zip(&cells) {
@@ -841,7 +841,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                         g.text(n, r, size * 0.6, true, Align::Center, GOLD);
                     } else if let Some(time) = cell {
                         g.fill(r, size * 0.22, rgb(0x0A0E13, 0.62));
-                        g.text(time, r, size * 0.48, true, Align::Center, TEXT);
+                        g.text(time, r, size * if time.len() > 4 { 0.40 } else { 0.48 }, true, Align::Center, TEXT);
                     }
                 }
                 if editing { draw_hint(g, (at.bottom - at.top) as f32); }

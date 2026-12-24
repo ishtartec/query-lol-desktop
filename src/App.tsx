@@ -160,6 +160,8 @@ interface LivePlayerStats {
   items: number[];
   spell1_id: number;
   spell2_id: number;
+  /** null for spells that are not timed; `earliest` counts on a rune the game does not show. */
+  spell_cooldowns: ({ full: number; earliest: number } | null)[];
   ward_score: number;
 }
 
@@ -409,7 +411,6 @@ const SPELL_KEYS: Record<number, string> = {
   32: "SummonerSnowball",
 };
 
-const SPELL_COOLDOWNS: Record<number, number> = gameData.spellCooldowns;
 
 const POSITION_LABELS: Record<string, string> = {
   top: "TOP", jungle: "JNG", middle: "MID", mid: "MID",
@@ -4514,17 +4515,15 @@ function getPlayerLabels(p: LiveGamePlayer): { text: string; cls: string }[] {
 
 interface SpellCdProps {
   gameTime: number;
-  spellTimers: Map<string, number>; // key: "name_spellId" -> game_time when used
-  onSpellClick?: (playerName: string, spellId: number) => void;
+  spellTimers: Map<string, number>; // key: "name_spellId" -> game_time when it is back
+  onSpellClick?: (playerName: string, spellId: number, cooldown: number) => void;
 }
 
-function SpellCdIcon({ spellId, playerName, gameTime, spellTimers, onSpellClick }: { spellId: number; playerName: string } & SpellCdProps) {
+function SpellCdIcon({ spellId, cooldown, playerName, gameTime, spellTimers, onSpellClick }: { spellId: number; cooldown?: { full: number; earliest: number } | null; playerName: string } & SpellCdProps) {
   const key = `${playerName}_${spellId}`;
-  const usedAt = spellTimers.get(key);
-  const cd = SPELL_COOLDOWNS[spellId] || 300;
-  const remaining = usedAt != null ? Math.max(0, cd - (gameTime - usedAt)) : 0;
+  const remaining = Math.max(0, (spellTimers.get(key) ?? 0) - gameTime);
   const onCd = remaining > 0;
-  const pct = onCd ? remaining / cd : 0;
+  const pct = onCd && cooldown ? Math.min(1, remaining / cooldown.full) : 0;
   const spellKey = SPELL_KEYS[spellId];
   const spellName = SPELL_NAMES[spellId] || "Spell";
 
@@ -4533,8 +4532,8 @@ function SpellCdIcon({ spellId, playerName, gameTime, spellTimers, onSpellClick 
     if (onCd) {
       // Click again to cancel timer
       spellTimers.delete(key);
-    } else {
-      onSpellClick?.(playerName, spellId);
+    } else if (cooldown) {
+      onSpellClick?.(playerName, spellId, cooldown.full);
     }
   }
 
@@ -4610,8 +4609,8 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
         <div className="lg-spells">
           {isEnemy && spellCd ? (
             <>
-              <SpellCdIcon spellId={live.spell1_id} playerName={p.summoner_name} {...spellCd} />
-              <SpellCdIcon spellId={live.spell2_id} playerName={p.summoner_name} {...spellCd} />
+              <SpellCdIcon spellId={live.spell1_id} cooldown={live.spell_cooldowns?.[0]} playerName={p.summoner_name} {...spellCd} />
+              <SpellCdIcon spellId={live.spell2_id} cooldown={live.spell_cooldowns?.[1]} playerName={p.summoner_name} {...spellCd} />
             </>
           ) : (
             <>
@@ -4752,8 +4751,8 @@ function LiveGameView({ game, onViewPlayer, recording, hudHidden }: { game: Live
   const spellTimers = useRef<Map<string, number>>(new Map()).current;
   const gameTime = ld?.game_time ?? 0;
 
-  function handleSpellClick(playerName: string, spellId: number) {
-    spellTimers.set(`${playerName}_${spellId}`, gameTime);
+  function handleSpellClick(playerName: string, spellId: number, cooldown: number) {
+    spellTimers.set(`${playerName}_${spellId}`, gameTime + cooldown);
   }
 
   const spellCd: SpellCdProps = { gameTime, spellTimers, onSpellClick: handleSpellClick };
