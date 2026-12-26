@@ -323,6 +323,15 @@ pub struct ChampSelectAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpggResponse {
     pub data: OpggChampionData,
+    #[serde(default)]
+    pub meta: OpggMeta,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OpggMeta {
+    /// The patch, as in "16.24".
+    #[serde(default)]
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -612,7 +621,6 @@ pub struct ItemOption {
 
 pub struct ChampionFetchResult {
     pub build: ChampionBuild,
-    pub counters: std::collections::HashMap<i64, f64>,
     /// Games per lane opponent — the sample size behind each matchup.
     pub counter_games: std::collections::HashMap<i64, i64>,
     pub alternatives: BuildAlternatives,

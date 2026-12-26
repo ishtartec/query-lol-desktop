@@ -135,7 +135,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Recall optimizer** — checks your current gold against the next reachable item from your build. Shows `1300g Lost Chapter` or pulses gold with `B Lost Chapter` when you can afford it
 - **Wave state advisor** — during lane phase, recommends an action based on your CS diff vs lane opponent: *Push prio · roam* / *Push wave* / *Hold wave* / *Last-hit safe* / *Freeze cerca torre*
 - **Vision target advisor** — compares your ward score against the Gold-elo benchmark for your role (SUP 1.5/min, JNG 0.9/min, others 0.6/min). Soft red warning when you're <70% of target
-- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Spoken in the interface language by Alpha, a Japanese voice with a strong accent ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), recorded cues without champion or item names); macOS uses `say`. The settings have a button to hear it. Currently speaks:
+- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Spoken in the interface language by Alpha, a Japanese voice with a strong accent ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), recorded cues; champions and items by their English name); macOS uses `say`. The settings have a button to hear it. Currently speaks:
   - *"Caitlyn completed Wit's End"* when an enemy buys a ≥2500g item (60s cooldown per item)
   - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
   - *"Place wards"* every 3 minutes if your vision score is <50% of target

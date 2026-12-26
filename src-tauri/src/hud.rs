@@ -402,7 +402,10 @@ pub struct HudConfig {
     /// scoreboard once; a wrong guess would swallow clicks meant for the game.
     pub placed: bool,
     pub panel_pos: Vec2,
+    /// Enemies on the right half of the scoreboard: the player is on blue side.
     pub grid: SpellGrid,
+    /// Enemies on the left half. Until placed by hand it follows `grid`.
+    pub grid_left: Option<SpellGrid>,
     /// Sections of the panel.
     pub items: bool,
     pub gold: bool,
@@ -427,11 +430,32 @@ impl Default for HudConfig {
                 row: Vec2 { x: 0.0, y: 0.06944 },
                 size: 0.02315,
             },
+            grid_left: None,
             items: true,
             gold: true,
             tips: true,
             tier: String::new(),
         }
+    }
+}
+
+/// How far left of the right team's spells the left team's are, at the
+/// scoreboard's default size.
+const LEFT_TEAM: f64 = 539.0 / 1080.0;
+
+impl HudConfig {
+    /// The spell boxes for the half of the scoreboard the enemies are on.
+    pub fn spell_grid(&self, left: bool) -> SpellGrid {
+        if !left { return self.grid; }
+        self.grid_left.unwrap_or_else(|| {
+            let mut g = self.grid;
+            g.origin.x -= LEFT_TEAM * g.size / HudConfig::default().grid.size;
+            g
+        })
+    }
+
+    pub fn set_spell_grid(&mut self, left: bool, grid: SpellGrid) {
+        if left { self.grid_left = Some(grid); } else { self.grid = grid; }
     }
 }
 
@@ -468,6 +492,8 @@ pub struct View {
     pub items: Vec<BuildStep>,
     pub lanes: Vec<Lane>,
     pub enemies: Vec<Enemy>,
+    /// The enemies are the left team of the scoreboard.
+    pub enemies_left: bool,
 }
 
 impl View {
@@ -510,6 +536,12 @@ fn in_scoreboard_order(team: &[LiveGamePlayer]) -> Vec<&LiveGamePlayer> {
     let mut players: Vec<_> = team.iter().collect();
     players.sort_by_key(|p| p.live.as_ref().map_or(usize::MAX, |l| l.slot));
     players
+}
+
+/// The game lists the scoreboard's left team first.
+fn listed_first(team: &[LiveGamePlayer], other: &[LiveGamePlayer]) -> bool {
+    let first = |t: &[LiveGamePlayer]| t.iter().filter_map(|p| p.live.as_ref()).map(|l| l.slot).min();
+    matches!((first(team), first(other)), (Some(a), Some(b)) if a < b)
 }
 
 /// The lane to compare the player with. Custom games and the practice tool
@@ -613,6 +645,7 @@ pub fn view(s: &AppState) -> Option<View> {
         bench,
         items: game.build_plan.clone(),
         lanes,
+        enemies_left: listed_first(&game.enemies, &game.allies),
         enemies: rows.iter().take(ROWS).map(|p| Enemy {
             name: p.summoner_name.clone(),
             spells: p.live.as_ref().map_or([0, 0], |l| [l.spell1_id, l.spell2_id]),
@@ -828,6 +861,17 @@ mod tests {
     }
 
     #[test]
+    fn the_boxes_follow_the_enemies_side() {
+        // Measured on a 1920x1080 screenshot: spells at x 969 on the right and 430 on the left.
+        let mut cfg = HudConfig::default();
+        let x = |cfg: &HudConfig, left| (960.0 + cfg.spell_grid(left).cell(0, 0).x * 1080.0).round();
+        assert_eq!((x(&cfg, false), x(&cfg, true)), (969.0, 430.0));
+        // Placing one side by hand leaves the other alone.
+        cfg.set_spell_grid(true, cfg.spell_grid(true).drag(Handle::Move, Vec2 { x: 0.01, y: 0.0 }));
+        assert_eq!((x(&cfg, false), x(&cfg, true)), (969.0, 441.0));
+    }
+
+    #[test]
     fn items_count_in_full_once_the_catalog_is_known() {
         assert_eq!(item_value(-1, 325.0), 325.0);
         ITEMS.write().unwrap().insert(6672, Item { total: 3000.0, ..Default::default() });
@@ -933,6 +977,8 @@ mod tests {
         let ids = |players: Vec<&LiveGamePlayer>| players.iter().map(|p| p.champion_id).collect::<Vec<_>>();
         assert_eq!(ids(in_scoreboard_order(&team)), [57, 804, 62]);
         assert_eq!(ids(in_lane_order(&team)), [62, 57, 804]);
+        let blue = [player(86, "TOP", 0), player(161, "UTILITY", 4)];
+        assert!(listed_first(&blue, &team) && !listed_first(&team, &blue) && !listed_first(&team, &[]));
     }
 
     #[test]

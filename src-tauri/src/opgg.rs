@@ -207,7 +207,7 @@ fn champion_kda(raw: &serde_json::Value, position: &str) -> Option<f64> {
     lane["stats"]["kda"].as_f64().filter(|kda| *kda > 0.0)
 }
 
-/// Fetch champion build, counters, and alternatives in a single API call.
+/// Fetch champion build and alternatives in a single API call.
 pub async fn fetch_champion_data(
     region: &str,
     champion_id: i64,
@@ -245,14 +245,6 @@ pub async fn fetch_champion_data(
         skill_order: data.data.skill_masteries.first().map(|s| s.ids.clone()).unwrap_or_default(),
         skill_levels: data.data.skills.first().map(|s| s.order.clone()).unwrap_or_default(),
     };
-
-    // Counters
-    let mut counters = HashMap::new();
-    for c in &data.data.counters {
-        if c.play > 0 {
-            counters.insert(c.champion_id, c.win as f64 / c.play as f64);
-        }
-    }
 
     // Alternatives (up to 3 of each)
     let rune_alts: Vec<RuneOption> = data.data.runes.iter().take(3).map(|r| {
@@ -321,14 +313,14 @@ pub async fn fetch_champion_data(
         core_paths: data.data.core_items.iter().map(|c| CorePath { ids: c.ids.clone(), games: c.play }).collect(),
     };
 
-    let counter_games = data.data.counters.iter()
+    let counter_games: HashMap<i64, i64> = data.data.counters.iter()
         .map(|c| (c.champion_id, c.play))
         .collect();
     let profile = build_profile(&data.data);
 
-    info!("Champion data fetched: {} counters, {} rune options", counters.len(), alternatives.runes.len());
+    info!("Champion data fetched: {} counters, {} rune options", counter_games.len(), alternatives.runes.len());
 
-    Ok(ChampionFetchResult { build, counters, counter_games, alternatives, profile })
+    Ok(ChampionFetchResult { build, counter_games, alternatives, profile })
 }
 
 // --- Matchup adjustment ---
@@ -564,24 +556,64 @@ pub fn rank_filter(tier: &str) -> &'static str {
     }
 }
 
-/// (wins, games) of a champion against each lane opponent, worldwide at one
-/// rank (see `rank_filter`). One region alone leaves most matchups with a
-/// handful of games.
-pub async fn fetch_matchups(rank: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
-    static CACHE: Cache<Matchups> = LazyLock::new(Default::default);
-    let url = format!("{}/global/champions/ranked/{}/{}?tier={}", OPGG_API_BASE, champion_id, position, rank);
-    if let Some(hit) = cached(&CACHE, &url) { return Ok(hit); }
-    let data: OpggResponse = fetch_json_with_retry(&url).await?;
-    let matchups = Arc::new(data.data.counters.iter()
-        .filter(|c| c.play > 0).map(|c| (c.champion_id, (c.win, c.play))).collect::<Matchups>());
-    CACHE.lock().unwrap().insert(url, (Instant::now(), matchups.clone()));
-    Ok(matchups)
+/// What a game of another rank or of the last patch counts for, next to one of
+/// the player's rank. Matchups differ less between ranks than the luck of a
+/// single rank's few games, so leaving those out would only add noise.
+const OTHER_GAMES: f64 = 0.4;
+
+/// The patch before this one. The first of a season has none here: the last
+/// number of the season before is not known.
+fn previous_patch(version: &str) -> Option<String> {
+    let (season, patch) = version.split_once('.')?;
+    let patch: u32 = patch.parse().ok()?;
+    (patch > 1).then(|| format!("{}.{:02}", season, patch - 1))
 }
 
-/// A champion's win rate against each lane opponent.
-pub async fn fetch_counters(rank: &str, champion_id: i64, position: &str) -> Result<HashMap<i64, f64>, String> {
-    let matchups = fetch_matchups(rank, champion_id, position).await?;
-    Ok(matchups.iter().map(|(id, (win, play))| (*id, *win as f64 / *play as f64)).collect())
+/// Adds up a champion's matchups: at the player's rank, at every rank (which
+/// has those same games in it) and at every rank in the last patch.
+fn pool(own: &[OpggCounter], all: &[OpggCounter], last_patch: &[OpggCounter]) -> Matchups {
+    let mut out = Matchups::new();
+    let mut mine: HashMap<i64, (i64, i64)> = HashMap::new();
+    for c in own.iter().filter(|c| c.play > 0) {
+        mine.insert(c.champion_id, (c.win, c.play));
+        out.entry(c.champion_id).or_default().add(c.win, c.play, 1.0);
+    }
+    for c in all {
+        let (win, play) = mine.get(&c.champion_id).copied().unwrap_or_default();
+        // The two pages may be from different hours: never below zero.
+        let games = (c.play - play).max(0);
+        if games > 0 { out.entry(c.champion_id).or_default().add((c.win - win).clamp(0, games), games, OTHER_GAMES); }
+    }
+    for c in last_patch.iter().filter(|c| c.play > 0) {
+        out.entry(c.champion_id).or_default().add(c.win, c.play, OTHER_GAMES);
+    }
+    out
+}
+
+/// A champion's record against each lane opponent, worldwide. The player's
+/// rank (see `rank_filter`) counts most, but alone it leaves many matchups
+/// with less than a hundred games.
+pub async fn fetch_matchups(rank: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
+    static CACHE: Cache<Matchups> = LazyLock::new(Default::default);
+    let page = format!("{}/global/champions/ranked/{}/{}", OPGG_API_BASE, champion_id, position);
+    let key = format!("{page}?tier={rank}");
+    if let Some(hit) = cached(&CACHE, &key) { return Ok(hit); }
+    let all_url = format!("{page}?tier=all");
+    let (own, all) = tokio::join!(fetch_json_with_retry::<OpggResponse>(&key), fetch_json_with_retry::<OpggResponse>(&all_url));
+    let complete = own.is_ok() && all.is_ok();
+    let version = match (&own, &all) {
+        (Ok(page), _) | (_, Ok(page)) => page.meta.version.clone(),
+        (Err(e), _) => return Err(e.clone()),
+    };
+    let last_patch = match previous_patch(&version) {
+        Some(v) => fetch_json_with_retry::<OpggResponse>(&format!("{all_url}&version={v}")).await
+            .map_err(|e| log::warn!("No matchups of patch {}: {}", v, e)).ok(),
+        None => None,
+    };
+    let counters = |page: Option<OpggResponse>| page.map_or(vec![], |p| p.data.counters);
+    let matchups = Arc::new(pool(&counters(own.ok()), &counters(all.ok()), &counters(last_patch)));
+    if complete { CACHE.lock().unwrap().insert(key, (Instant::now(), matchups.clone())); }
+    Ok(matchups)
 }
 
 /// Every champion played in a lane, and how each champion splits its games
@@ -790,4 +822,30 @@ pub async fn fetch_aram_win_rates(
         }
     }
     Ok(rates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matchups_add_up_ranks_and_the_last_patch() {
+        let c = |champion_id, win, play| OpggCounter { champion_id, win, play };
+        // Darius: 88 games at the player's rank, all of them again among every rank's 618.
+        let m = pool(&[c(122, 40, 88)], &[c(122, 300, 618), c(17, 50, 100)], &[c(122, 200, 434)]);
+        let darius = m[&122];
+        assert_eq!(darius.games, 618 + 434);
+        assert!((darius.weight - (88.0 + 0.4 * (530.0 + 434.0))).abs() < 1e-9);
+        assert!((darius.wins - (40.0 + 0.4 * (260.0 + 200.0))).abs() < 1e-9);
+        assert_eq!(m[&17].games, 100);
+        // A page a little older than the other must not take games away.
+        assert_eq!(pool(&[c(17, 60, 101)], &[c(17, 59, 100)], &[])[&17].games, 101);
+    }
+
+    #[test]
+    fn the_patch_before() {
+        assert_eq!(previous_patch("16.24").as_deref(), Some("16.23"));
+        assert_eq!(previous_patch("16.10").as_deref(), Some("16.09"));
+        assert_eq!((previous_patch("17.1"), previous_patch("")), (None, None));
+    }
 }

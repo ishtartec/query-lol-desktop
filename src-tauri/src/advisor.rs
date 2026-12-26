@@ -86,8 +86,21 @@ pub struct Mastery { pub level: i64, pub points: i64 }
 #[derive(Debug, Clone, Copy)]
 pub struct LaneChampion { pub id: i64, pub win_rate: f64, pub pick_rate: f64 }
 
-/// (wins, games) of an opponent against each champion.
-pub type Matchups = HashMap<i64, (i64, i64)>;
+/// How a champion did against another. `wins` and `weight` count the games of
+/// other ranks and of the last patch for less; `games` is the plain count.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Record { pub wins: f64, pub weight: f64, pub games: i64 }
+
+impl Record {
+    pub fn add(&mut self, wins: i64, games: i64, weight: f64) {
+        self.wins += wins as f64 * weight;
+        self.weight += games as f64 * weight;
+        self.games += games;
+    }
+}
+
+/// A champion's record against each other champion in the lane.
+pub type Matchups = HashMap<i64, Record>;
 
 pub struct Draft<'a> {
     /// The rank the statistics come from.
@@ -188,10 +201,21 @@ pub fn likely_opponents(lane: &[LaneChampion], taken: &HashSet<i64>) -> Vec<Oppo
         .collect()
 }
 
-fn matchup(me: &LaneChampion, opponent: &Opponent, data: Option<&Matchups>) -> (f64, i64) {
-    let prior = me.win_rate - (opponent.win_rate - 0.5);
-    let (their_wins, games) = data.and_then(|m| m.get(&me.id)).copied().unwrap_or((0, 0));
-    (((games - their_wins) as f64 + PRIOR_GAMES * prior) / (games as f64 + PRIOR_GAMES), games)
+/// `me`'s win rate against `them`, given their record against each other.
+fn expected(me: f64, them: f64, wins: f64, weight: f64) -> f64 {
+    (wins + PRIOR_GAMES * (me - (them - 0.5))) / (weight + PRIOR_GAMES)
+}
+
+/// `data` is the opponent's record.
+fn matchup(me: &LaneChampion, opponent: &Opponent, data: Option<&Matchups>) -> (f64, Record) {
+    let r = data.and_then(|m| m.get(&me.id)).copied().unwrap_or_default();
+    (expected(me.win_rate, opponent.win_rate, r.weight - r.wins, r.weight), r)
+}
+
+/// The champion's win rate against everyone it has a record with.
+pub fn win_rates(id: i64, lane: &[LaneChampion], data: &Matchups) -> HashMap<i64, f64> {
+    let overall = |id| lane.iter().find(|c: &&LaneChampion| c.id == id).map_or(0.5, |c| c.win_rate);
+    data.iter().map(|(other, r)| (*other, expected(overall(id), overall(*other), r.wins, r.weight))).collect()
 }
 
 /// Rough value of knowing the champion, in win rate: from -6 points on a
@@ -244,13 +268,14 @@ pub fn advise(d: &Draft) -> PickAdvice {
     let mastery_loaded = !d.mastery.is_empty();
 
     let evaluate = |c: &LaneChampion| {
-        let (mut win, mut weight, mut games, mut rivals) = (0.0, 0.0, 0, 0);
+        let (mut win, mut weight, mut games, mut sample, mut rivals) = (0.0, 0.0, 0, 0.0, 0);
         let mut worst: Option<Threat> = None;
         for o in facing.iter().filter(|o| o.champion_id != c.id) {
-            let (wr, n) = matchup(c, o, d.matchups.get(&o.champion_id).map(|m| &**m));
+            let (wr, record) = matchup(c, o, d.matchups.get(&o.champion_id).map(|m| &**m));
             win += wr * o.pick_rate;
             weight += o.pick_rate;
-            games += n;
+            games += record.games;
+            sample += record.weight;
             rivals += 1;
             if d.opponent.is_none() && worst.as_ref().is_none_or(|w| wr < w.win_rate) {
                 worst = Some(Threat { champion_id: o.champion_id, win_rate: wr });
@@ -261,12 +286,12 @@ pub fn advise(d: &Draft) -> PickAdvice {
         let recent_games = d.recent.get(&c.id).copied().unwrap_or(0);
         let (fit, fills) = team_fit(c.id, d.allies);
         let trust = (c.pick_rate / COMMON_PICK_RATE).clamp(0.0, 1.0);
-        let expected = if win_rate > 0.5 { 0.5 + (win_rate - 0.5) * trust } else { win_rate };
+        let likely_result = if win_rate > 0.5 { 0.5 + (win_rate - 0.5) * trust } else { win_rate };
         Pick {
             champion_id: c.id, win_rate, games, overall: c.win_rate,
             mastery_level: mastery.level, mastery_points: mastery.points, recent_games, fills,
-            estimated: (games as f64) < PRIOR_GAMES * rivals as f64, worst,
-            score: expected + familiarity(mastery, recent_games, mastery_loaded) + fit,
+            estimated: sample < PRIOR_GAMES * rivals as f64, worst,
+            score: likely_result + familiarity(mastery, recent_games, mastery_loaded) + fit,
         }
     };
     // The hovered champion is judged even when the client no longer lists it
@@ -337,7 +362,7 @@ mod tests {
             Case {
                 lane: vec![c(GAREN, 0.51, 0.08), c(DARIUS, 0.50, 0.07), c(MALPHITE, 0.51, 0.05), c(FIORA, 0.50, 0.04), c(TEEMO, 0.52, 0.03)],
                 // Darius beats Garen, loses to Malphite and loses harder to Fiora.
-                matchups: [(DARIUS, Arc::new([(GAREN, (1100, 2000)), (MALPHITE, (940, 2000)), (FIORA, (880, 2000)), (TEEMO, (1000, 2000))].into()))].into(),
+                matchups: [(DARIUS, Arc::new([(GAREN, record(1100, 2000)), (MALPHITE, record(940, 2000)), (FIORA, record(880, 2000)), (TEEMO, record(1000, 2000))].into()))].into(),
                 taken: [DARIUS].into(), pickable: HashSet::new(),
                 mastery: [(GAREN, Mastery { level: 20, points: 200_000 }), (MALPHITE, Mastery { level: 7, points: 60_000 })].into(),
                 recent: HashMap::new(), opponent: Some(DARIUS), hovered: None, allies: vec![],
@@ -350,6 +375,11 @@ mod tests {
                 mastery: &self.mastery, recent: &self.recent,
             })
         }
+    }
+    fn record(wins: i64, games: i64) -> Record {
+        let mut r = Record::default();
+        r.add(wins, games, 1.0);
+        r
     }
     fn ids(picks: &[Pick]) -> Vec<i64> { picks.iter().map(|p| p.champion_id).collect() }
 
@@ -393,10 +423,19 @@ mod tests {
     fn small_samples_barely_move_the_estimate() {
         let me = LaneChampion { id: GAREN, win_rate: 0.51, pick_rate: 0.1 };
         let them = Opponent { champion_id: DARIUS, pick_rate: 1.0, win_rate: 0.50 };
-        let (few, _) = matchup(&me, &them, Some(&[(GAREN, (0, 10))].into()));
-        let (many, _) = matchup(&me, &them, Some(&[(GAREN, (1200, 3000))].into()));
+        let (few, _) = matchup(&me, &them, Some(&[(GAREN, record(0, 10))].into()));
+        let (many, _) = matchup(&me, &them, Some(&[(GAREN, record(1200, 3000))].into()));
         assert!(few < 0.54, "{few}");
         assert!(many > 0.58, "{many}");
+    }
+
+    #[test]
+    fn both_sides_of_a_matchup_agree() {
+        let c = Case::new();
+        let theirs = &c.matchups[&DARIUS];
+        let (garen, _) = matchup(&c.lane[0], &Opponent { champion_id: DARIUS, pick_rate: 1.0, win_rate: 0.50 }, Some(theirs));
+        let darius = win_rates(DARIUS, &c.lane, theirs)[&GAREN];
+        assert!((garen + darius - 1.0).abs() < 1e-9, "{garen} {darius}");
     }
 
     #[test]

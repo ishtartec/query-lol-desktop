@@ -5,7 +5,7 @@
 //! webview, no injection into the game and no keyboard hook. Windows are
 //! redrawn only when what they show changes.
 
-use crate::hud::{self, Handle, HudConfig, Timers, Vec2, View, ROWS};
+use crate::hud::{self, Handle, HudConfig, SpellGrid, Timers, Vec2, View, ROWS};
 use crate::i18n;
 use crate::models::ConnectionStatus;
 use crate::SharedState;
@@ -60,6 +60,19 @@ pub fn place_overlay(hwnd: HWND) {
             POINT { x: area.right - 12, y: area.top + (area.bottom - area.top) / 5 }
         });
         let _ = SetWindowPos(hwnd, None, corner.x - (r.right - r.left), corner.y + 8, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+/// Gives the window the large icon that Alt+Tab shows; Tauri only sets the
+/// small one. 32512 is the id tauri-build gives the icon inside the program.
+pub fn set_large_icon(hwnd: HWND) {
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        let id = windows::core::PCWSTR(32512 as *const u16);
+        match LoadImageW(Some(module.into()), id, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR) {
+            Ok(icon) => { SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize))); }
+            Err(e) => log::warn!("No large icon: {}", e),
+        }
     }
 }
 
@@ -568,10 +581,10 @@ fn to_screen(game: &RECT, p: Vec2) -> (f64, f64) {
 }
 
 /// The window that holds every spell box, and the boxes inside it.
-fn grid_layout(game: &RECT, cfg: &HudConfig, editing: bool) -> (RECT, Vec<(usize, usize, D2D_RECT_F)>) {
-    let size = (cfg.grid.size * (game.bottom - game.top) as f64).max(8.0);
+fn grid_layout(game: &RECT, grid: &SpellGrid, editing: bool) -> (RECT, Vec<(usize, usize, D2D_RECT_F)>) {
+    let size = (grid.size * (game.bottom - game.top) as f64).max(8.0);
     let cells: Vec<_> = (0..ROWS).flat_map(|row| (0..2).map(move |slot| (row, slot)))
-        .map(|(row, slot)| { let (x, y) = to_screen(game, cfg.grid.cell(row, slot)); (row, slot, x, y) })
+        .map(|(row, slot)| { let (x, y) = to_screen(game, grid.cell(row, slot)); (row, slot, x, y) })
         .collect();
     let min = |f: fn(&(usize, usize, f64, f64)) -> f64| cells.iter().map(f).fold(f64::MAX, f64::min);
     let max = |f: fn(&(usize, usize, f64, f64)) -> f64| cells.iter().map(f).fold(f64::MIN, f64::max);
@@ -723,6 +736,9 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
         let height = (area.bottom - area.top) as f64;
         let playing = in_game && game.is_some_and(|g| g == GetForegroundWindow());
 
+        // Which half of the scoreboard the boxes go on.
+        let enemies_left = view.as_ref().is_some_and(|v| v.enemies_left);
+
         // --- Clicks and drags ---
         for input in INPUT.with(|q| std::mem::take(&mut *q.borrow_mut())) {
             match input {
@@ -741,7 +757,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                     read_at = None;
                 }
                 Input::Down(hwnd, at) if hwnd == spells.hwnd.0 as isize => {
-                    let (window, boxes) = grid_layout(&area, &cfg, editing);
+                    let (window, boxes) = grid_layout(&area, &cfg.spell_grid(enemies_left), editing);
                     let (x, y) = ((at.x - window.left) as f32, (at.y - window.top) as f32);
                     let hit = boxes.iter().find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
                     let Some(&(row, slot, _)) = hit else { continue };
@@ -753,7 +769,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                     *from = at;
                     match what {
                         Drag::Panel => { cfg.panel_pos.x += d.x; cfg.panel_pos.y += d.y; }
-                        Drag::Grid(handle) => cfg.grid = cfg.grid.drag(*handle, d),
+                        Drag::Grid(handle) => cfg.set_spell_grid(enemies_left, cfg.spell_grid(enemies_left).drag(*handle, d)),
                     }
                 },
                 Input::Up => drag = None,
@@ -761,7 +777,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                     let mut s = state.blocking_lock();
                     cfg.placed = true;
                     // The on/off switches may have changed in the menu meanwhile.
-                    s.hud = HudConfig { placed: true, panel_pos: cfg.panel_pos, grid: cfg.grid, ..s.hud.clone() };
+                    s.hud = HudConfig { placed: true, panel_pos: cfg.panel_pos, grid: cfg.grid, grid_left: cfg.grid_left, ..s.hud.clone() };
                     s.hud_editing = false;
                     crate::save_config(&app, &s);
                     let _ = app.emit("app-state-changed", s.clone());
@@ -812,7 +828,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
         // Read on every pass, or an old press would count when TAB goes down.
         let (left, right) = (left.pressed(), right.pressed());
         if editing || (playing && cfg.spells && cfg.placed && view.is_some() && tab_down()) {
-            let (at, boxes) = grid_layout(&area, &cfg, editing);
+            let (at, boxes) = grid_layout(&area, &cfg.spell_grid(enemies_left), editing);
             // The click belongs to the game, which pings the spell in chat;
             // this only watches it. Pinging twice must not stop the timer.
             if !editing && (left || right) {
@@ -829,7 +845,7 @@ unsafe fn run(state: SharedState, app: tauri::AppHandle) -> Result<()> {
                 let e = view.as_ref()?.enemies.get(row)?;
                 timers.label(&e.name, e.spells[slot], now)
             }).collect();
-            spells.show(&mut gfx, at, format!("{editing} {cells:?} {:?}", cfg.grid), |g| {
+            spells.show(&mut gfx, at, format!("{editing} {cells:?} {:?}", cfg.spell_grid(enemies_left)), |g| {
                 for (&(row, slot, r), cell) in boxes.iter().zip(&cells) {
                     let size = r.right - r.left;
                     if editing {
@@ -864,5 +880,6 @@ fn sample_view() -> View {
         lanes: vec![lane(0, 0, 3250.0, 2800.0, false), lane(0, 0, 2900.0, 3400.0, false), lane(0, 0, 4100.0, 3300.0, true),
             lane(0, 0, 3600.0, 3600.0, false), lane(0, 0, 1900.0, 1750.0, false)],
         enemies: vec![],
+        enemies_left: false,
     }
 }

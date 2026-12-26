@@ -785,6 +785,7 @@ async fn poll_loop(
                 for e in &draft.enemies { e.champion_id.hash(&mut hasher); }
                 for b in &draft.ally_bans { b.hash(&mut hasher); }
                 for b in &draft.enemy_bans { b.hash(&mut hasher); }
+                champion_id.hash(&mut hasher);
                 my_lane.hash(&mut hasher);
                 // Turns true once, when the lane data finally loads.
                 lanes.is_some().hash(&mut hasher);
@@ -875,10 +876,6 @@ async fn poll_loop(
                             s.build = Some(result.build);
                             s.build_alternatives = Some(result.alternatives);
                             orient_build_spells(&mut s);
-                            // Store counters with string keys for JSON serialization
-                            s.counters = result.counters.iter()
-                                .map(|(k, v)| (k.to_string(), *v))
-                                .collect();
                             let _ = app_handle.emit("app-state-changed", s.clone());
                             s.build.clone().unwrap()
                         };
@@ -915,12 +912,18 @@ async fn poll_loop(
                 last_draft_hash = draft_hash;
 
                 let region = state.lock().await.region.clone();
-                // Get position from draft state (more reliable than assigned_position)
-                let my_pos = draft.allies.iter()
-                    .find(|a| a.is_local)
-                    .map(|a| a.position.clone())
-                    .unwrap_or_default();
-                let opgg_pos = map_position(&my_pos);
+
+                // Our champion's win rate against each enemy it meets in the lane.
+                if let (true, Some((lane, _))) = (champion_id > 0, &lanes) {
+                    match opgg::fetch_matchups(rank, champion_id, my_lane).await {
+                        Ok(m) => {
+                            let mut s = state.lock().await;
+                            s.counters = advisor::win_rates(champion_id, lane, &m).into_iter().map(|(id, wr)| (id.to_string(), wr)).collect();
+                            let _ = app_handle.emit("app-state-changed", s.clone());
+                        }
+                        Err(e) => log::warn!("No matchups for {}: {}", champion_id, e),
+                    }
+                }
 
                 // Advise until the pick is locked in (hovering is not deciding).
                 if let (false, Some((lane, _))) = (champion_locked, &lanes) {
@@ -946,39 +949,13 @@ async fn poll_loop(
                     let _ = app_handle.emit("app-state-changed", s.clone());
                 }
 
-                // Fetch counters for visible enemies (even before we pick)
+                // Enemies already shown
                 let visible_enemies: Vec<(i64, String)> = draft.enemies.iter()
                     .filter(|e| e.champion_id > 0)
                     .map(|e| (e.champion_id, map_position(&e.position).to_string()))
                     .collect();
 
                 if !visible_enemies.is_empty() && !is_aram {
-                    let mut all_counters: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
-                    for (enemy_id, enemy_pos) in &visible_enemies {
-                        let pos = if enemy_pos.is_empty() { opgg_pos } else { enemy_pos.as_str() };
-                        if let Ok(counters) = opgg::fetch_counters(rank, *enemy_id, pos).await {
-                            // Store as "our WR vs this enemy" — invert the perspective
-                            // counters contains enemy's WR against each champion
-                            // We want: for each enemy, what's the average WR against them
-                            let avg_wr = if counters.is_empty() { 0.5 } else {
-                                counters.values().sum::<f64>() / counters.len() as f64
-                            };
-                            // avg_wr is the enemy's average WR against all champions
-                            // So 1.0 - avg_wr is roughly "how beatable" the enemy is
-                            all_counters.insert(enemy_id.to_string(), 1.0 - avg_wr);
-                        }
-                    }
-                    if !all_counters.is_empty() {
-                        let mut s = state.lock().await;
-                        // Merge: only fill in entries we don't already have from the build's counter list.
-                        // The build's counters are real per-matchup OP.GG data; all_counters is a generic
-                        // "beatability" derivation. Real data should always win when available.
-                        for (k, v) in all_counters {
-                            s.counters.entry(k).or_insert(v);
-                        }
-                        let _ = app_handle.emit("app-state-changed", s.clone());
-                    }
-
                     // Generate prediction if both teams have picks
                     if !visible_enemies.is_empty() {
                         let ally_champs: Vec<(i64, String)> = draft.allies.iter()
@@ -1475,12 +1452,14 @@ async fn set_game_goal(
 async fn speak(
     text: String,
     english: String,
+    champion: Option<i64>,
+    item: Option<i64>,
     test: Option<bool>,
     state: tauri::State<'_, SharedState>,
 ) -> Result<(), String> {
     let s = state.lock().await;
     if s.tts_enabled || test == Some(true) {
-        tts::speak(&text, &english, i18n::code());
+        tts::speak(&text, &english, champion, item, i18n::code());
     }
     Ok(())
 }
@@ -1875,6 +1854,9 @@ pub fn run() {
                 // puuid; at that point we hydrate from the right bucket.
                 s.lp_history = vec![];
             }
+
+            #[cfg(windows)]
+            if let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) { hud_windows::set_large_icon(hwnd); }
 
             // Spawn auto-reconnect watcher
             let state_clone = Arc::clone(&*app.state::<SharedState>());

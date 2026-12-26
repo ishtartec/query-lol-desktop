@@ -951,19 +951,6 @@ function pickLaneOpponent(myPos: string | null | undefined, enemies: DraftPlayer
   return visible[0];
 }
 
-// Rough estimate when OP.GG has no counter data for a matchup.
-// Maps weighted curve deltas into a [38%, 62%] WR range.
-function estimateWinRate(myId: number, enemyId: number): number {
-  const my = getCurve(myId);
-  const en = getCurve(enemyId);
-  const earlyDiff = my.early - en.early;
-  const midDiff = my.mid - en.mid;
-  const lateDiff = my.late - en.late;
-  const avg = (earlyDiff + midDiff + lateDiff * 1.1) / 3.1;
-  const wr = 0.5 + 0.04 * avg;
-  return Math.max(0.38, Math.min(0.62, wr));
-}
-
 // --- Level-by-level plan ---
 
 // Phase plateaus with short blends: early 1-4, mid 6-11, late 14-18 (the
@@ -1515,6 +1502,9 @@ async function loadItemData() {
     return byId;
   } catch { return {}; }
 }
+
+/** Cheap, but worth knowing about when an enemy has it. */
+const HEXDRINKER = 3155;
 
 function getItemData(id: number): ItemData | null {
   return itemCache?.[id.toString()] || null;
@@ -2330,9 +2320,11 @@ const TIER_OPTIONS = [["", t("My rank")], ["IRON", t("Iron")], ["BRONZE", t("Bro
 ].map(([value, label]) => ({ value, label }));
 
 /** A cue in the player's language; the English text tells the backend which. */
-function speak(key: string, args: string[], test = false, englishArgs = args) {
+/** Ids of the champion and item a cue names, for the recorded voice. */
+interface SpokenNames { champion?: number; item?: number }
+function speak(key: string, args: string[], names: SpokenNames = {}, test = false, englishArgs = args) {
   const english = key.replace(/\{(\d)\}/g, (_, i) => englishArgs[+i] ?? "");
-  invoke("speak", { text: t(key, ...args), english, test }).catch(() => {});
+  invoke("speak", { text: t(key, ...args), english, test, ...names }).catch(() => {});
 }
 
 /** Settings live behind the gear instead of a toolbar row on every screen. */
@@ -2369,7 +2361,7 @@ function SettingsMenu({ state }: { state: AppState }) {
             <div className="settings-row">
               <span className="settings-row-label">{t("Voice")} <span className="settings-row-hint">{t("Alpha (Japanese)")}</span></span>
               <button type="button" className="q-btn q-btn-secondary"
-                onClick={() => speak("{0} spawning in 30 seconds", [t("Baron")], true, ["Baron"])}>{t("Listen")}</button>
+                onClick={() => speak("{0} completed {1}", ["Garen", "Hexdrinker"], { champion: 86, item: HEXDRINKER }, true)}>{t("Listen")}</button>
             </div>
             <div className="settings-row">
               <span className="settings-row-label">{t("Flash key")}</span>
@@ -2785,11 +2777,7 @@ function App() {
               <div className="cs-team">
                 <h4 className="cs-team-label cs-team-enemy">{t("Enemy team")}</h4>
                 {state.draft.enemies.length > 0 ? state.draft.enemies.map((p, i) => {
-                  const realWr = hasChampion && p.champion_id > 0 ? state.counters[p.champion_id.toString()] : undefined;
-                  const wr = realWr;
-                  const estimated = realWr === undefined && hasChampion && p.champion_id > 0
-                    ? estimateWinRate(state.champion_id!, p.champion_id)
-                    : undefined;
+                  const wr = hasChampion && p.champion_id > 0 ? state.counters[p.champion_id.toString()] : undefined;
                   return (
                     <div key={i} className="cs-player">
                       <ChampionIcon championId={p.champion_id} size={36} />
@@ -2801,11 +2789,6 @@ function App() {
                         <Badge tone={wr >= 0.52 ? "positive" : wr <= 0.48 ? "negative" : "neutral"}
                           title={t("Your champion's win rate against this pick (OP.GG)")}>
                           {(wr * 100).toFixed(1)}%
-                        </Badge>
-                      )}
-                      {wr === undefined && estimated !== undefined && (
-                        <Badge tone="outline" title={t("Estimated from power curves: OP.GG has too few games for this matchup")}>
-                          ≈{(estimated * 100).toFixed(0)}%
                         </Badge>
                       )}
                     </div>
@@ -4708,6 +4691,7 @@ interface AlertOptions {
   type?: "info" | "warning";
   cooldownMs?: number;
   english?: string; // read instead when no voice speaks the language
+  names?: SpokenNames;
   noSpeak?: boolean; // visual only
 }
 function useAlertManager(
@@ -4728,7 +4712,7 @@ function useAlertManager(
         time: gameTime,
       }, ...prev].slice(0, 5));
       if (!opts.noSpeak) {
-        invoke("speak", { text, english: opts.english ?? text }).catch(() => {});
+        invoke("speak", { text, english: opts.english ?? text, ...opts.names }).catch(() => {});
       }
     },
   }), [setAlerts]);
@@ -4792,7 +4776,7 @@ function LiveGameView({ game, onViewPlayer, recording, hudHidden }: { game: Live
       for (const id of current) {
         if (!prev.has(id)) {
           const item = getItemData(id);
-          if (item && item.gold >= 2500) {
+          if (item && (item.gold >= 2500 || id === HEXDRINKER)) {
             const champName = championCache?.[enemy.champion_id.toString()]?.name || enemy.summoner_name;
             alertManager.push(
               `item_${key}_${id}`,
@@ -4802,6 +4786,7 @@ function LiveGameView({ game, onViewPlayer, recording, hudHidden }: { game: Live
                 type: "warning",
                 cooldownMs: 60_000,
                 english: `${champName} completed ${item.name}`,
+                names: { champion: enemy.champion_id, item: id },
               },
             );
           }
@@ -6082,7 +6067,7 @@ function OverlayApp() {
     const item = getItemData(next.id);
     if (item && ld.game_time - recallTtsCd.current >= 90) {
       recallTtsCd.current = ld.game_time;
-      speak("Recall ready, {0}", [item.name]);
+      speak("Recall ready, {0}", [item.name], { item: next.id });
     }
   }, [state]);
 
@@ -6126,7 +6111,7 @@ function OverlayApp() {
     for (const s of spawns) {
       if (s.eta > 0 && s.eta <= 30 && !objSpoken.has(s.spawnTime)) {
         objSpoken.add(s.spawnTime);
-        speak("{0} spawning in 30 seconds", [s.label], false, [OBJECTIVE_NAMES[s.kind]]);
+        speak("{0} spawning in 30 seconds", [s.label], {}, false, [OBJECTIVE_NAMES[s.kind]]);
       }
     }
   }, [state]);

@@ -246,13 +246,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn bot(champion_id: i64, team: &str, cs: i64) -> Bot {
+    fn bot(champion_id: i64, team: &str, cs: i64) -> Unlisted {
         let stats = LivePlayerStats {
             slot: 0, spell_cooldowns: [None; 2],
             kills: 0, deaths: 0, assists: 0, cs, level: 1, current_gold: 0.0, total_gold: 0.0,
             items: vec![], spell1_id: 4, spell2_id: 14, ward_score: 0.0,
         };
-        Bot { champion_id, name: "Karma".into(), team: team.into(), position: "UTILITY".into(), stats }
+        Unlisted { champion_id, name: "Karma".into(), team: team.into(), position: "UTILITY".into(), stats }
     }
 
     #[test]
@@ -275,12 +275,16 @@ mod tests {
         };
         // The same champion on both sides, polled twice.
         for cs in [1, 7] {
-            place_bots(&mut live, vec![bot(43, "ORDER", cs), bot(43, "CHAOS", cs + 1)], "CHAOS");
+            place_unlisted(&mut live, vec![bot(43, "ORDER", cs), bot(43, "CHAOS", cs + 1)], "CHAOS");
         }
         assert_eq!((live.allies.len(), live.enemies.len()), (1, 1));
         assert_eq!(live.allies[0].live.as_ref().unwrap().cs, 8);
         assert_eq!(live.enemies[0].live.as_ref().unwrap().cs, 7);
         assert_eq!(live.enemies[0].position, "UTILITY");
+        // In the roster under another name: matched once, never listed twice.
+        live.enemies[0] = LiveGamePlayer { puuid: "x".into(), live: None, summoner_name: String::new(), ..live.enemies[0].clone() };
+        for cs in [1, 7] { place_unlisted(&mut live, vec![bot(43, "ORDER", cs)], "CHAOS"); }
+        assert_eq!((live.enemies.len(), live.enemies[0].live.as_ref().unwrap().cs), (1, 7));
     }
 
     #[test]
@@ -2032,8 +2036,9 @@ fn live_client_url(path: &str) -> String {
 }
 
 /// Fetch all live game data and update the LiveGameState with real-time stats.
-/// A bot as the running game reports it.
-struct Bot {
+/// A player the client's roster may leave out, as the running game reports it:
+/// a bot, or someone who hides their name.
+struct Unlisted {
     champion_id: i64,
     name: String,
     team: String,
@@ -2042,16 +2047,16 @@ struct Bot {
 }
 
 /// The client's roster leaves out the bots of custom games and the practice
-/// tool. They go by champion, unique within a team, since both teams can
-/// field a bot of the same name.
-fn place_bots(live: &mut LiveGameState, bots: Vec<Bot>, my_team: &str) {
+/// tool, and players who hide their name. They go by champion, unique within a
+/// team, since both teams can field a bot of the same name.
+fn place_unlisted(live: &mut LiveGameState, bots: Vec<Unlisted>, my_team: &str) {
     for bot in bots {
         let side = if bot.team == my_team { &mut live.allies } else { &mut live.enemies };
-        let known = side.iter().position(|p| p.puuid.is_empty() && p.champion_id == bot.champion_id);
+        let known = side.iter().position(|p| p.champion_id == bot.champion_id && (p.puuid.is_empty() || p.live.is_none() || p.summoner_name == bot.name));
         let i = known.unwrap_or_else(|| {
             side.push(LiveGamePlayer {
                 champion_id: bot.champion_id,
-                summoner_name: bot.name,
+                summoner_name: bot.name.clone(),
                 rank: String::new(),
                 puuid: String::new(),
                 position: String::new(),
@@ -2070,6 +2075,7 @@ fn place_bots(live: &mut LiveGameState, bots: Vec<Bot>, my_team: &str) {
             side.len() - 1
         });
         if !bot.position.is_empty() { side[i].position = bot.position; }
+        side[i].summoner_name = bot.name;
         side[i].live = Some(bot.stats);
     }
 }
@@ -2101,7 +2107,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
     let mut player_stats: std::collections::HashMap<String, LivePlayerStats> = std::collections::HashMap::new();
     let mut player_teams: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut player_positions: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut bots: Vec<Bot> = vec![];
+    let mut bots: Vec<Unlisted> = vec![];
     // Display champion name per player, keyed by `name_key` (events name
     // players inconsistently: game name alone or the full Riot ID).
     let mut player_champs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -2118,9 +2124,12 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
 
     if let Some(players) = players {
         for (slot, p) in players.iter().enumerate() {
-            let name = p.get("riotIdGameName")
-                .or_else(|| p.get("summonerName"))
-                .and_then(|v| v.as_str())
+            // A hidden name leaves the Riot ID empty and the champion's name
+            // as the summoner name.
+            let riot_name = p.get("riotIdGameName").and_then(|v| v.as_str());
+            let unlisted = riot_name == Some("") || p.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false);
+            let name = riot_name.filter(|n| !n.is_empty())
+                .or_else(|| p.get("summonerName").and_then(|v| v.as_str()))
                 .unwrap_or("")
                 .to_string();
             let is_me = !name.is_empty()
@@ -2220,10 +2229,10 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 spell2_id: s2,
                 ward_score,
             };
-            if p.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if unlisted {
                 let raw_name = p.get("rawChampionName").and_then(|v| v.as_str()).unwrap_or("");
                 if let Some(champion_id) = crate::hud::champion_id(raw_name) {
-                    bots.push(Bot { champion_id, name: name.clone(), team: team.clone(), position: resolved_pos.clone(), stats });
+                    bots.push(Unlisted { champion_id, name: name.clone(), team: team.clone(), position: resolved_pos.clone(), stats });
                 }
             } else {
                 player_stats.insert(name.clone(), stats);
@@ -2232,7 +2241,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 player_champs.insert(name_key(&name), champ.to_string());
             }
             player_teams.insert(name.clone(), team);
-            if !resolved_pos.is_empty() && !p.get("isBot").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if !resolved_pos.is_empty() && !unlisted {
                 player_positions.insert(name, resolved_pos);
             }
         }
@@ -2263,7 +2272,7 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
     let bot_side = player_teams.iter()
         .find(|(name, _)| !active_name.is_empty() && name_key(name) == active_name)
         .map(|(_, team)| team.clone());
-    if let Some(mine) = bot_side { place_bots(live_state, bots, &mine); }
+    if let Some(mine) = bot_side { place_unlisted(live_state, bots, &mine); }
 
     // Calculate gold totals from matched players (allies/enemies already known)
     let ally_gold: f64 = live_state.allies.iter()
