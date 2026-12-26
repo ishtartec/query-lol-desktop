@@ -1,13 +1,26 @@
+use crate::advisor::{LaneChampion, Matchups, LANES};
 use crate::models::*;
 use log::{info, warn};
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 const OPGG_API_BASE: &str = "https://lol-api-champion.op.gg/api";
 
+/// One shared client, so requests reuse the open connection.
 fn http_client() -> reqwest::Client {
-    reqwest::Client::new()
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+    CLIENT.clone()
+}
+
+type Cache<T> = LazyLock<Mutex<HashMap<String, (Instant, Arc<T>)>>>;
+
+/// The draft changes every few seconds and asks for the same pages again.
+fn cached<T>(cache: &Cache<T>, url: &str) -> Option<Arc<T>> {
+    cache.lock().unwrap().get(url)
+        .filter(|(at, _)| at.elapsed() < Duration::from_secs(30 * 60))
+        .map(|(_, v)| v.clone())
 }
 
 /// A parse failure that should NOT be retried — the body is well-formed enough
@@ -135,7 +148,9 @@ fn parse_tier_list(body: &str) -> Result<OpggTierListResponse, String> {
 
 /// Fetch the tier list with bounded retries, detailed error logging, and
 /// per-champion lenient parsing. Shared by all tier-list consumers.
-async fn fetch_tier_list_response(url: &str) -> Result<OpggTierListResponse, String> {
+async fn fetch_tier_list_response(url: &str) -> Result<Arc<OpggTierListResponse>, String> {
+    static CACHE: Cache<OpggTierListResponse> = LazyLock::new(Default::default);
+    if let Some(hit) = cached(&CACHE, url) { return Ok(hit); }
     const MAX_ATTEMPTS: u32 = 3;
     let backoffs_ms = [600u64, 1500, 3000];
     let mut last_err = String::new();
@@ -161,6 +176,8 @@ async fn fetch_tier_list_response(url: &str) -> Result<OpggTierListResponse, Str
                 if attempt > 0 {
                     info!("OP.GG tier list parsed on attempt {} for {}", attempt + 1, url);
                 }
+                let parsed = Arc::new(parsed);
+                CACHE.lock().unwrap().insert(url.to_string(), (Instant::now(), parsed.clone()));
                 return Ok(parsed);
             }
             Err(e) => {
@@ -176,7 +193,21 @@ async fn fetch_tier_list_response(url: &str) -> Result<OpggTierListResponse, Str
     Err(last_err)
 }
 
-/// Fetch champion build, counters, and alternatives in a single API call.
+/// Average KDA of a champion in a lane at one rank, worldwide. None with too
+/// few games to mean anything.
+pub async fn fetch_champion_kda(champion_id: i64, position: &str, tier: &str) -> Result<Option<f64>, String> {
+    let url = format!("{}/global/champions/ranked/{}/{}?tier={}", OPGG_API_BASE, champion_id, position, tier.to_lowercase());
+    Ok(champion_kda(&fetch_json_with_retry(&url).await?, position))
+}
+
+fn champion_kda(raw: &serde_json::Value, position: &str) -> Option<f64> {
+    let lane = raw["data"]["summary"]["positions"].as_array()?.iter()
+        .find(|p| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(position)))?;
+    lane["stats"]["play"].as_i64().filter(|games| *games >= 200)?;
+    lane["stats"]["kda"].as_f64().filter(|kda| *kda > 0.0)
+}
+
+/// Fetch champion build and alternatives in a single API call.
 pub async fn fetch_champion_data(
     region: &str,
     champion_id: i64,
@@ -214,14 +245,6 @@ pub async fn fetch_champion_data(
         skill_order: data.data.skill_masteries.first().map(|s| s.ids.clone()).unwrap_or_default(),
         skill_levels: data.data.skills.first().map(|s| s.order.clone()).unwrap_or_default(),
     };
-
-    // Counters
-    let mut counters = HashMap::new();
-    for c in &data.data.counters {
-        if c.play > 0 {
-            counters.insert(c.champion_id, c.win as f64 / c.play as f64);
-        }
-    }
 
     // Alternatives (up to 3 of each)
     let rune_alts: Vec<RuneOption> = data.data.runes.iter().take(3).map(|r| {
@@ -287,16 +310,17 @@ pub async fn fetch_champion_data(
         starter_items: starter_alts,
         boots: boots_alts,
         item_pool,
+        core_paths: data.data.core_items.iter().map(|c| CorePath { ids: c.ids.clone(), games: c.play }).collect(),
     };
 
-    let counter_games = data.data.counters.iter()
+    let counter_games: HashMap<i64, i64> = data.data.counters.iter()
         .map(|c| (c.champion_id, c.play))
         .collect();
     let profile = build_profile(&data.data);
 
-    info!("Champion data fetched: {} counters, {} rune options", counters.len(), alternatives.runes.len());
+    info!("Champion data fetched: {} counters, {} rune options", counter_games.len(), alternatives.runes.len());
 
-    Ok(ChampionFetchResult { build, counters, counter_games, alternatives, profile })
+    Ok(ChampionFetchResult { build, counter_games, alternatives, profile })
 }
 
 // --- Matchup adjustment ---
@@ -521,34 +545,95 @@ pub async fn fetch_matchup_data(
     Ok(data.data)
 }
 
-/// Fetch counters for a specific champion (used by recommend_picks).
-pub async fn fetch_counters(
-    region: &str,
-    champion_id: i64,
-    position: &str,
-) -> Result<HashMap<i64, f64>, String> {
-    let url = format!(
-        "{}/{}/champions/ranked/{}/{}",
-        OPGG_API_BASE, region, champion_id, position
-    );
-
-    let data: OpggResponse = http_client()
-        .get(&url)
-        .header("User-Agent", "QueryLoLDesktop/0.1")
-        .send()
-        .await
-        .map_err(|e| format!("HTTP: {}", e))?
-        .json()
-        .await
-        .map_err(|e| format!("Parse: {}", e))?;
-
-    let mut counters = HashMap::new();
-    for c in &data.data.counters {
-        if c.play > 0 {
-            counters.insert(c.champion_id, c.win as f64 / c.play as f64);
-        }
+/// The OP.GG rank filter for a League rank. The very top has too few games of
+/// its own, so it shares Master and above.
+pub fn rank_filter(tier: &str) -> &'static str {
+    match tier.to_ascii_uppercase().as_str() {
+        "IRON" => "iron", "BRONZE" => "bronze", "SILVER" => "silver", "PLATINUM" => "platinum",
+        "EMERALD" => "emerald", "DIAMOND" => "diamond",
+        "MASTER" | "GRANDMASTER" | "CHALLENGER" => "master_plus",
+        _ => "gold",
     }
-    Ok(counters)
+}
+
+/// What a game of another rank or of the last patch counts for, next to one of
+/// the player's rank. Matchups differ less between ranks than the luck of a
+/// single rank's few games, so leaving those out would only add noise.
+const OTHER_GAMES: f64 = 0.4;
+
+/// The patch before this one. The first of a season has none here: the last
+/// number of the season before is not known.
+fn previous_patch(version: &str) -> Option<String> {
+    let (season, patch) = version.split_once('.')?;
+    let patch: u32 = patch.parse().ok()?;
+    (patch > 1).then(|| format!("{}.{:02}", season, patch - 1))
+}
+
+/// Adds up a champion's matchups: at the player's rank, at every rank (which
+/// has those same games in it) and at every rank in the last patch.
+fn pool(own: &[OpggCounter], all: &[OpggCounter], last_patch: &[OpggCounter]) -> Matchups {
+    let mut out = Matchups::new();
+    let mut mine: HashMap<i64, (i64, i64)> = HashMap::new();
+    for c in own.iter().filter(|c| c.play > 0) {
+        mine.insert(c.champion_id, (c.win, c.play));
+        out.entry(c.champion_id).or_default().add(c.win, c.play, 1.0);
+    }
+    for c in all {
+        let (win, play) = mine.get(&c.champion_id).copied().unwrap_or_default();
+        // The two pages may be from different hours: never below zero.
+        let games = (c.play - play).max(0);
+        if games > 0 { out.entry(c.champion_id).or_default().add((c.win - win).clamp(0, games), games, OTHER_GAMES); }
+    }
+    for c in last_patch.iter().filter(|c| c.play > 0) {
+        out.entry(c.champion_id).or_default().add(c.win, c.play, OTHER_GAMES);
+    }
+    out
+}
+
+/// A champion's record against each lane opponent, worldwide. The player's
+/// rank (see `rank_filter`) counts most, but alone it leaves many matchups
+/// with less than a hundred games.
+pub async fn fetch_matchups(rank: &str, champion_id: i64, position: &str) -> Result<Arc<Matchups>, String> {
+    static CACHE: Cache<Matchups> = LazyLock::new(Default::default);
+    let page = format!("{}/global/champions/ranked/{}/{}", OPGG_API_BASE, champion_id, position);
+    let key = format!("{page}?tier={rank}");
+    if let Some(hit) = cached(&CACHE, &key) { return Ok(hit); }
+    let all_url = format!("{page}?tier=all");
+    let (own, all) = tokio::join!(fetch_json_with_retry::<OpggResponse>(&key), fetch_json_with_retry::<OpggResponse>(&all_url));
+    let complete = own.is_ok() && all.is_ok();
+    let version = match (&own, &all) {
+        (Ok(page), _) | (_, Ok(page)) => page.meta.version.clone(),
+        (Err(e), _) => return Err(e.clone()),
+    };
+    let last_patch = match previous_patch(&version) {
+        Some(v) => fetch_json_with_retry::<OpggResponse>(&format!("{all_url}&version={v}")).await
+            .map_err(|e| log::warn!("No matchups of patch {}: {}", v, e)).ok(),
+        None => None,
+    };
+    let counters = |page: Option<OpggResponse>| page.map_or(vec![], |p| p.data.counters);
+    let matchups = Arc::new(pool(&counters(own.ok()), &counters(all.ok()), &counters(last_patch)));
+    if complete { CACHE.lock().unwrap().insert(key, (Instant::now(), matchups.clone())); }
+    Ok(matchups)
+}
+
+/// Every champion played in a lane, and how each champion splits its games
+/// between lanes, worldwide at one rank.
+pub async fn fetch_lanes(rank: &str, position: &str) -> Result<(Vec<LaneChampion>, HashMap<i64, [f64; 5]>), String> {
+    let data = fetch_tier_list_response(&format!("{}/global/champions/ranked?tier={}", OPGG_API_BASE, rank)).await?;
+    let mut lane = vec![];
+    let mut rates = HashMap::new();
+    for champ in &data.data {
+        let mut split = [0.0; 5];
+        for p in &champ.positions {
+            let name = p.name.to_lowercase();
+            if name == position {
+                lane.push(LaneChampion { id: champ.id, win_rate: p.stats.win_rate, pick_rate: p.stats.pick_rate });
+            }
+            if let Some(i) = LANES.iter().position(|(_, opgg)| name == *opgg) { split[i] = p.stats.role_rate; }
+        }
+        rates.insert(champ.id, split);
+    }
+    Ok((lane, rates))
 }
 
 /// Fetch game_lengths data for a champion to analyze early/late power.
@@ -662,36 +747,12 @@ pub async fn generate_prediction(
     })
 }
 
-/// Fetch tier list for a position. Champions in `always_include` bypass the
-/// minimum pick-rate filter (used to surface comfort picks even if off-meta).
-pub async fn fetch_tier_list(
-    region: &str,
-    position: &str,
-    always_include: &std::collections::HashSet<i64>,
-) -> Result<Vec<(i64, f64, i64)>, String> {
-    let url = format!("{}/{}/champions/ranked", OPGG_API_BASE, region);
-    info!("Fetching tier list from OP.GG: {}", url);
-
-    let data = fetch_tier_list_response(&url).await?;
-
-    let mut results = vec![];
-    for champ in &data.data {
-        if let Some(pos) = champ.positions.iter().find(|p| p.name.to_lowercase() == position) {
-            if pos.stats.pick_rate > 0.005 || always_include.contains(&champ.id) {
-                results.push((champ.id, pos.stats.win_rate, pos.stats.tier));
-            }
-        }
-    }
-    results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(results)
-}
-
 /// Fetch ban suggestions for a position (high threat champions).
 pub async fn fetch_ban_suggestions(
-    region: &str,
+    rank: &str,
     position: &str,
 ) -> Result<Vec<BanSuggestion>, String> {
-    let url = format!("{}/{}/champions/ranked", OPGG_API_BASE, region);
+    let url = format!("{}/global/champions/ranked?tier={}", OPGG_API_BASE, rank);
 
     let data = fetch_tier_list_response(&url).await?;
 
@@ -721,7 +782,7 @@ pub async fn fetch_ban_suggestions(
     Ok(suggestions)
 }
 
-/// Fetch win rate for specific champions from the tier list (for comfort picks).
+/// Fetch win rate for specific champions from the tier list.
 pub async fn fetch_champion_win_rates(
     region: &str,
     position: &str,
@@ -763,96 +824,28 @@ pub async fn fetch_aram_win_rates(
     Ok(rates)
 }
 
-/// Generate pick recommendations with a breakdown of meta / counter / comfort
-/// signals. The frontend folds in team-comp synergy on top of this output and
-/// computes the final ranked score.
-///
-/// `comfort_map` maps champion_id → games played recently (from match history).
-/// `ban_suggestion_ids` is used as a proxy threat list when no enemy has locked
-/// in yet (first-pick fallback), so even early picks get some counter signal.
-pub async fn recommend_picks(
-    region: &str,
-    position: &str,
-    enemies_with_pos: &[(i64, String)],
-    banned_ids: &[i64],
-    ally_champion_ids: &[i64],
-    comfort_map: &HashMap<i64, i32>,
-    ban_suggestion_ids: &[i64],
-) -> Result<Vec<PickRecommendation>, String> {
-    let comfort_ids: std::collections::HashSet<i64> = comfort_map.keys().copied().collect();
-    let tier_list = fetch_tier_list(region, position, &comfort_ids).await?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    // Resolve threats: real locked enemies first, otherwise fall back to the
-    // top ban-suggestion champions (treated as if they were enemies in our lane).
-    let threats: Vec<(i64, String)> = if !enemies_with_pos.is_empty() {
-        enemies_with_pos.to_vec()
-    } else {
-        ban_suggestion_ids.iter().take(3)
-            .map(|id| (*id, position.to_string()))
-            .collect()
-    };
-
-    let mut threat_counter_data: Vec<(i64, HashMap<i64, f64>)> = vec![];
-    for (threat_id, threat_pos) in &threats {
-        if *threat_id > 0 {
-            let pos = if threat_pos.is_empty() { "mid" } else { threat_pos };
-            if let Ok(counters) = fetch_counters(region, *threat_id, pos).await {
-                threat_counter_data.push((*threat_id, counters));
-            }
-        }
+    #[test]
+    fn matchups_add_up_ranks_and_the_last_patch() {
+        let c = |champion_id, win, play| OpggCounter { champion_id, win, play };
+        // Darius: 88 games at the player's rank, all of them again among every rank's 618.
+        let m = pool(&[c(122, 40, 88)], &[c(122, 300, 618), c(17, 50, 100)], &[c(122, 200, 434)]);
+        let darius = m[&122];
+        assert_eq!(darius.games, 618 + 434);
+        assert!((darius.weight - (88.0 + 0.4 * (530.0 + 434.0))).abs() < 1e-9);
+        assert!((darius.wins - (40.0 + 0.4 * (260.0 + 200.0))).abs() < 1e-9);
+        assert_eq!(m[&17].games, 100);
+        // A page a little older than the other must not take games away.
+        assert_eq!(pool(&[c(17, 60, 101)], &[c(17, 59, 100)], &[])[&17].games, 101);
     }
 
-    let all_picked: Vec<i64> = enemies_with_pos.iter()
-        .map(|(id, _)| *id)
-        .chain(ally_champion_ids.iter().copied())
-        .filter(|&id| id > 0)
-        .collect();
-
-    let mut recommendations: Vec<PickRecommendation> = vec![];
-
-    for (champ_id, win_rate, _tier) in &tier_list {
-        if banned_ids.contains(champ_id) || all_picked.contains(champ_id) {
-            continue;
-        }
-
-        // Per-threat counter advantage; remember which threats we counter hardest
-        // so the frontend can render "Counters Zed" style reason chips.
-        let mut per_threat: Vec<(i64, f64)> = vec![];
-        for (threat_id, threat_counters) in &threat_counter_data {
-            if let Some(&enemy_wr_vs_us) = threat_counters.get(champ_id) {
-                let advantage = 0.5 - enemy_wr_vs_us;
-                per_threat.push((*threat_id, advantage));
-            }
-        }
-        let counter_bonus: f64 = per_threat.iter().map(|(_, a)| *a).sum();
-        let counters_count: i32 = per_threat.iter().filter(|(_, a)| *a > 0.0).count() as i32;
-
-        let mut top_targets: Vec<(i64, f64)> = per_threat.iter()
-            .filter(|(_, a)| *a > 0.0).copied().collect();
-        top_targets.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let top_counter_targets: Vec<i64> = top_targets.iter().take(2).map(|(id, _)| *id).collect();
-
-        let comfort_games = comfort_map.get(champ_id).copied().unwrap_or(0);
-        // 5 games → max comfort; ramps linearly below that.
-        let comfort_score = (comfort_games as f64 / 5.0).min(1.0);
-
-        let score = *win_rate + counter_bonus * 0.3;
-
-        recommendations.push(PickRecommendation {
-            champion_id: *champ_id,
-            score,
-            win_rate: *win_rate,
-            meta_wr: *win_rate,
-            counter_bonus,
-            comfort_score,
-            comfort_games,
-            counters_count,
-            synergies_count: 0,
-            top_counter_targets,
-        });
+    #[test]
+    fn the_patch_before() {
+        assert_eq!(previous_patch("16.24").as_deref(), Some("16.23"));
+        assert_eq!(previous_patch("16.10").as_deref(), Some("16.09"));
+        assert_eq!((previous_patch("17.1"), previous_patch("")), (None, None));
     }
-
-    recommendations.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-    recommendations.truncate(12);
-    Ok(recommendations)
 }

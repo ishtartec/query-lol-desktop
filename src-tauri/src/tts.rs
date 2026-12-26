@@ -1,66 +1,35 @@
-// Text-to-speech for time-critical in-game audio cues.
-// macOS uses the built-in `say` command; Windows uses SAPI via PowerShell.
-// Errors are swallowed silently — TTS is best-effort and must never block gameplay.
+// Spoken in-game cues. Windows plays Alpha's recordings; macOS, which has a
+// voice for every language, uses the built-in `say` command.
+// Errors only reach the log: a voice cue must never get in the game's way.
 
-use std::process::Command;
-
-// Default English voice. Samantha is shipped with all modern macOS by default.
-// User can override by setting QUERYLOL_TTS_VOICE env var (e.g. "Daniel" for UK).
-#[cfg(target_os = "macos")]
-const MACOS_VOICE: &str = "Samantha";
-
-#[cfg(target_os = "macos")]
-pub fn speak(text: &str) {
-    let text = sanitize(text);
-    if text.is_empty() {
+/// `english` is the cue's English text, which tells the recordings apart;
+/// `champion` and `item` are the ids of the names in it.
+#[cfg(target_os = "windows")]
+pub fn speak(_text: &str, english: &str, champion: Option<i64>, item: Option<i64>, language: &'static str) {
+    use std::sync::Mutex;
+    use windows::core::PCWSTR;
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
+    // One cue at a time; they queue instead of talking over each other.
+    static SPEAKING: Mutex<()> = Mutex::new(());
+    let Some(wav) = crate::alpha::cue(english, champion, item, language) else {
+        log::warn!("No recording for the cue: {}", english);
         return;
-    }
-    let voice = std::env::var("QUERYLOL_TTS_VOICE").unwrap_or_else(|_| MACOS_VOICE.to_string());
-    let _ = Command::new("say")
-        .args(["-v", &voice, "-r", "220"])
-        .arg(&text)
-        .spawn();
+    };
+    std::thread::spawn(move || {
+        let _turn = SPEAKING.lock().unwrap_or_else(|e| e.into_inner());
+        // Played to the end before `wav` is dropped (SND_SYNC).
+        unsafe { let _ = PlaySoundW(PCWSTR(wav.as_ptr().cast()), None, SND_MEMORY | SND_SYNC | SND_NODEFAULT); }
+    });
 }
 
-#[cfg(target_os = "windows")]
-pub fn speak(text: &str) {
-    let text = sanitize(text);
-    if text.is_empty() {
-        return;
-    }
-    // Escape single quotes for PowerShell string literal
-    let escaped = text.replace('\'', "''");
-    // Force an en-US voice if one is installed; fall back to default voice otherwise.
-    let script = format!(
-        "Add-Type -AssemblyName System.Speech; \
-         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-         $s.Rate = 2; \
-         try {{ $s.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female, [System.Speech.Synthesis.VoiceAge]::Adult, 0, (New-Object System.Globalization.CultureInfo 'en-US')) }} catch {{}}; \
-         $s.Speak('{}')",
-        escaped
-    );
-    // CREATE_NO_WINDOW (0x08000000): never create a console window for the
-    // child process. Without this, launching powershell.exe briefly spawns a
-    // conhost window that steals focus — which kicks fullscreen games out of
-    // exclusive fullscreen mode. `-WindowStyle Hidden` is NOT enough: it only
-    // hides the window after it has already been created and grabbed focus.
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+#[cfg(target_os = "macos")]
+pub fn speak(text: &str, _english: &str, _champion: Option<i64>, _item: Option<i64>, language: &'static str) {
+    // Strip control chars and limit length to keep audio short.
+    let text: String = text.chars().filter(|c| !c.is_control()).take(160).collect();
+    if text.is_empty() { return; }
+    let voice = match language { "pt" => "Luciana", "es" => "Paulina", "fr" => "Thomas", "de" => "Anna", _ => "Samantha" };
+    let _ = std::process::Command::new("say").args(["-v", voice, "-r", "220"]).arg(&text).spawn();
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn speak(_text: &str) {
-    // Unsupported platform — no-op
-}
-
-// Strip control chars and limit length to keep audio short and avoid command injection vectors.
-fn sanitize(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect()
-}
+pub fn speak(_text: &str, _english: &str, _champion: Option<i64>, _item: Option<i64>, _language: &'static str) {}

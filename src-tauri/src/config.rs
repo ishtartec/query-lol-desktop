@@ -18,12 +18,17 @@ pub struct UserConfig {
     pub auto_apply: bool,
     #[serde(default)]
     pub tts_enabled: bool,
+    /// Interface language; empty until the first start picks one.
+    #[serde(default)]
+    pub language: String,
     #[serde(default)]
     pub record_games: bool,
     #[serde(default = "default_true")]
     pub match_found_notify: bool,
     #[serde(default = "default_flash_key")]
     pub flash_key: String,
+    #[serde(default)]
+    pub hud: crate::hud::HudConfig,
 
     #[serde(default)]
     pub accounts: HashMap<String, AccountState>,

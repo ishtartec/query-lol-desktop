@@ -168,7 +168,7 @@
 .csel-callout-warn .csel-callout-icon { color: var(--accent-gold-text); }
 
 .csel-power { display: flex; flex-direction: column; gap: 6px; }
-.csel-power-grid { display: grid; grid-template-columns: 34px 1fr 1fr; gap: 6px 3px; align-items: center; font-size: 11px; color: var(--text-muted); }
+.csel-power-grid { display: grid; grid-template-columns: minmax(34px, max-content) 1fr 1fr; gap: 6px 3px; align-items: center; font-size: 11px; color: var(--text-muted); }
 .csel-power-bar { position: relative; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .csel-power-bar i { position: absolute; top: 0; bottom: 0; }
 .csel-power-ally { right: 0; background: var(--ally); }

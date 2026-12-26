@@ -2,6 +2,7 @@
 // The backend (recorder.rs) writes `{id}.mp4` plus `{id}.json` with the key
 // moments, the gold timeline and the offset that maps game time to video
 // time (`video_t = game_t + offset_secs`).
+import { t, tb, language } from "./i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -95,12 +96,12 @@ function fmtSize(bytes: number): string {
 function fmtWhen(unix: number): string {
   const d = new Date(unix * 1000);
   const now = new Date();
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = d.toLocaleTimeString(language().locale, { hour: "2-digit", minute: "2-digit" });
   const days = Math.round((new Date(now.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86400000);
-  if (days === 0) return `Today ${time}`;
-  if (days === 1) return `Yesterday ${time}`;
-  if (days < 7) return `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+  if (days === 0) return t("Today {0}", time);
+  if (days === 1) return t("Yesterday {0}", time);
+  if (days < 7) return `${d.toLocaleDateString(language().locale, { weekday: "short" })} ${time}`;
+  return `${d.toLocaleDateString(language().locale, { day: "numeric", month: "short" })} ${time}`;
 }
 
 const MULTI_RANK: Record<string, number> = { "Penta kill": 5, "Quadra kill": 4, "Triple kill": 3, "Double kill": 2 };
@@ -138,7 +139,7 @@ const markClass = (m: KeyMoment) =>
     : "rec-mk-kill";
 
 const resultLabel = (r: Recording) =>
-  r.win === true ? "Victory" : r.win === false ? "Defeat" : r.interrupted ? "Interrupted" : "Practice";
+  r.win === true ? t("Victory") : r.win === false ? t("Defeat") : r.interrupted ? t("Interrupted") : t("Practice");
 const resultClass = (r: Recording) => r.win === true ? "rec-win" : r.win === false ? "rec-loss" : "rec-neutral";
 
 function Icon({ name, size = 16 }: { name: "play" | "pause" | "keep" | "kept" | "trash" | "prev" | "next" | "folder" | "close" | "clip" | "warn"; size?: number }) {
@@ -197,10 +198,10 @@ function KeepButton({ rec, compact }: { rec: Recording; compact?: boolean }) {
   return (
     <button className={`rec-btn rec-keep ${rec.kept ? "is-kept" : ""} ${compact ? "rec-keep-compact" : ""}`}
       onClick={toggle} aria-pressed={rec.kept}
-      aria-label={compact ? (rec.kept ? "Unkeep recording" : "Keep recording") : undefined}
-      title={rec.kept ? "Kept: never deleted automatically" : `Keep: exempt from the last-${KEEP_RECENT} rotation`}>
+      aria-label={compact ? (rec.kept ? t("Unkeep recording") : t("Keep recording")) : undefined}
+      title={rec.kept ? t("Kept: never deleted automatically") : t("Keep: exempt from the last-{0} rotation", KEEP_RECENT)}>
       <Icon name={rec.kept ? "kept" : "keep"} size={compact ? 14 : 15} />
-      {!compact && (rec.kept ? "Kept" : "Keep")}
+      {!compact && (rec.kept ? t("Kept") : t("Keep"))}
     </button>
   );
 }
@@ -220,13 +221,13 @@ export function RecordingCard({ rec, onWatch, compact }: {
 
   const chips = useMemo(() => {
     const out: { label: string; time: string; cls: string; at: number }[] = [];
-    if (best) out.push({ label: best.title, time: fmtClock(best.time), cls: markClass(best), at: best.time });
+    if (best) out.push({ label: tb(best.title), time: fmtClock(best.time), cls: markClass(best), at: best.time });
     const firstKill = rec.moments.find(m => m.kind === "kill");
-    if (firstKill && firstKill !== best) out.push({ label: "First kill", time: fmtClock(firstKill.time), cls: "rec-mk-kill", at: firstKill.time });
+    if (firstKill && firstKill !== best) out.push({ label: t("First kill"), time: fmtClock(firstKill.time), cls: "rec-mk-kill", at: firstKill.time });
     const baron = rec.moments.find(m => m.kind === "objective" && m.title === "Baron" && m.ally);
     if (baron && baron !== best) out.push({ label: "Baron", time: fmtClock(baron.time), cls: "rec-mk-obj", at: baron.time });
     if (deaths.length) out.push({
-      label: deaths.length === 1 ? "1 death" : `${deaths.length} deaths`,
+      label: deaths.length === 1 ? t("1 death") : t("{0} deaths", deaths.length),
       time: deaths.slice(0, 2).map(d => fmtClock(d.time)).join(" · "), cls: "rec-mk-death", at: deaths[0].time,
     });
     return out;
@@ -235,8 +236,8 @@ export function RecordingCard({ rec, onWatch, compact }: {
   if (del.pending) {
     return (
       <div className="rec-deleted">
-        <span><Icon name="trash" size={15} /> Recording deleted · {fmtSize(rec.bytes)} freed</span>
-        <button className="rec-btn rec-btn-quiet" onClick={del.undo}>Undo</button>
+        <span><Icon name="trash" size={15} /> {t("Recording deleted")} · {t("{0} freed", fmtSize(rec.bytes))}</span>
+        <button className="rec-btn rec-btn-quiet" onClick={del.undo}>{t("Undo")}</button>
       </div>
     );
   }
@@ -245,50 +246,50 @@ export function RecordingCard({ rec, onWatch, compact }: {
   const keyMoments = rec.moments.filter(m => bucketOf(m)).length;
   if (compact) {
     return (
-      <section className="rec-card rec-card-compact" aria-label="Game recording">
-        <button className="rec-card-thumb" onClick={() => onWatch(rec, openAt)} aria-label="Watch recording">
+      <section className="rec-card rec-card-compact" aria-label={t("Game recording")}>
+        <button className="rec-card-thumb" onClick={() => onWatch(rec, openAt)} aria-label={t("Watch recording")}>
           <Thumb rec={rec} at={openAt + LEAD} />
           <span className="rec-thumb-play"><Icon name="play" size={14} /></span>
         </button>
         <div className="rec-card-body">
-          <div className="rec-compact-title">Your game is ready to watch</div>
+          <div className="rec-compact-title">{t("Your game is ready to watch")}</div>
           <div className="rec-meta">
-            {[best ? `Opens at your ${best.title.toLowerCase()} · ${fmtClock(best.time - LEAD)}` : fmtClock(gameLength(rec)),
-              keyMoments ? `${keyMoments} key moments` : null, fmtSize(rec.bytes)].filter(Boolean).join(" · ")}
+            {[best ? t("Opens at your {0} · {1}", tb(best.title).toLowerCase(), fmtClock(best.time - LEAD)) : fmtClock(gameLength(rec)),
+              keyMoments ? t("{0} key moments", keyMoments) : null, fmtSize(rec.bytes)].filter(Boolean).join(" · ")}
           </div>
         </div>
         <div className="rec-compact-actions">
-          <button className="rec-btn rec-watch" onClick={() => onWatch(rec, openAt)}><Icon name="play" />Watch</button>
+          <button className="rec-btn rec-watch" onClick={() => onWatch(rec, openAt)}><Icon name="play" />{t("Watch")}</button>
           <KeepButton rec={rec} />
           {confirming ? (
             <span className="rec-inline-confirm">
-              Delete {fmtSize(rec.bytes)}?
-              <button className="rec-btn rec-danger rec-btn-sm" onClick={() => { setConfirming(false); del.start(); }}>Delete</button>
-              <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => setConfirming(false)}>Cancel</button>
+              {t("Delete")} {fmtSize(rec.bytes)}?
+              <button className="rec-btn rec-danger rec-btn-sm" onClick={() => { setConfirming(false); del.start(); }}>{t("Delete")}</button>
+              <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => setConfirming(false)}>{t("Cancel")}</button>
             </span>
           ) : (
-            <button className="rec-btn rec-icon" aria-label="Delete recording" onClick={() => setConfirming(true)}><Icon name="trash" size={15} /></button>
+            <button className="rec-btn rec-icon" aria-label={t("Delete recording")} onClick={() => setConfirming(true)}><Icon name="trash" size={15} /></button>
           )}
         </div>
       </section>
     );
   }
   return (
-    <section className="rec-card" aria-label="Game recording">
-      <button className="rec-card-thumb" onClick={() => onWatch(rec, openAt)} aria-label="Watch recording">
+    <section className="rec-card" aria-label={t("Game recording")}>
+      <button className="rec-card-thumb" onClick={() => onWatch(rec, openAt)} aria-label={t("Watch recording")}>
         <Thumb rec={rec} at={openAt + LEAD} />
         <span className="rec-thumb-shade" />
         <span className="rec-thumb-play"><Icon name="play" size={22} /></span>
         <span className="rec-thumb-foot">
           <span className="rec-badge">{fmtClock(gameLength(rec))}</span>
-          {best && <span className="rec-thumb-caption">Opens at your {best.title.toLowerCase()} · {fmtClock(best.time - LEAD)}</span>}
+          {best && <span className="rec-thumb-caption">{t("Opens at your {0} · {1}", tb(best.title).toLowerCase(), fmtClock(best.time - LEAD))}</span>}
         </span>
       </button>
 
       <div className="rec-card-body">
-        <div className="rec-eyebrow"><span className="rec-dot" />Recording</div>
-        <h2 className="rec-card-title">Your game is ready to watch</h2>
-        <div className="rec-meta">{fmtClock(gameLength(rec))} · {fmtSize(rec.bytes)}{rec.moments.length ? ` · ${rec.moments.filter(m => bucketOf(m)).length} key moments` : ""}</div>
+        <div className="rec-eyebrow"><span className="rec-dot" />{t("Recording")}</div>
+        <h2 className="rec-card-title">{t("Your game is ready to watch")}</h2>
+        <div className="rec-meta">{fmtClock(gameLength(rec))} · {fmtSize(rec.bytes)}{rec.moments.length ? t(" · {0} key moments", rec.moments.filter(m => bucketOf(m)).length) : ""}</div>
         {chips.length > 0 && (
           <div className="rec-chips">
             {chips.map((c, i) => (
@@ -305,7 +306,7 @@ export function RecordingCard({ rec, onWatch, compact }: {
               <button key={i} className={`rec-mk rec-strip-mk ${markClass(m)}`}
                 style={{ left: `${(toVideo(rec, m.time) / len) * 100}%` }}
                 onClick={() => onWatch(rec, toVideo(rec, m.time - LEAD))}
-                aria-label={`${m.title} at ${fmtClock(m.time)}`} />
+                aria-label={t("{0} at {1}", tb(m.title), fmtClock(m.time))} />
             ))}
           </div>
           <div className="rec-strip-axis"><span>0:00</span><span>{fmtClock(gameLength(rec))}</span></div>
@@ -313,21 +314,21 @@ export function RecordingCard({ rec, onWatch, compact }: {
       </div>
 
       <div className="rec-card-actions">
-        <button className="rec-btn rec-watch" onClick={() => onWatch(rec, openAt)}><Icon name="play" />Watch</button>
+        <button className="rec-btn rec-watch" onClick={() => onWatch(rec, openAt)}><Icon name="play" />{t("Watch")}</button>
         <KeepButton rec={rec} />
         {confirming ? (
           <div className="rec-confirm">
-            <div>Delete this recording? Frees {fmtSize(rec.bytes)}.</div>
+            <div>{t("Delete this recording? Frees {0}.", fmtSize(rec.bytes))}</div>
             <div className="rec-confirm-row">
-              <button className="rec-btn rec-danger" onClick={() => { setConfirming(false); del.start(); }}>Delete</button>
-              <button className="rec-btn rec-btn-quiet" onClick={() => setConfirming(false)}>Cancel</button>
+              <button className="rec-btn rec-danger" onClick={() => { setConfirming(false); del.start(); }}>{t("Delete")}</button>
+              <button className="rec-btn rec-btn-quiet" onClick={() => setConfirming(false)}>{t("Cancel")}</button>
             </div>
           </div>
         ) : (
-          <button className="rec-btn rec-ghost" onClick={() => setConfirming(true)}><Icon name="trash" size={15} />Delete</button>
+          <button className="rec-btn rec-ghost" onClick={() => setConfirming(true)}><Icon name="trash" size={15} />{t("Delete")}</button>
         )}
         <div className="rec-retention">
-          {rec.kept ? "Kept. It will never be deleted automatically." : `Stays among your last ${KEEP_RECENT} games, then makes room for newer ones.`}
+          {rec.kept ? t("Kept. It will never be deleted automatically.") : t("Stays among your last {0} games, then makes room for newer ones.", KEEP_RECENT)}
         </div>
       </div>
     </section>
@@ -433,10 +434,10 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
   };
 
   return (
-    <div className="rec-player" role="dialog" aria-label="Recording player">
+    <div className="rec-player" role="dialog" aria-label={t("Recording player")}>
       <header className="rec-player-head">
         <div className="rec-player-title">
-          <button className="rec-btn rec-btn-quiet" onClick={onClose}>&larr; Back</button>
+          <button className="rec-btn rec-btn-quiet" onClick={onClose}>{t("← Back")}</button>
           <span className="rec-sep" />
           <span className={`rec-result ${resultClass(rec)}`}>{resultLabel(rec)}</span>
           <span className="rec-player-sub">
@@ -447,14 +448,14 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
           <KeepButton rec={rec} />
           {confirmDel ? (
             <span className="rec-inline-confirm">
-              Delete {fmtSize(rec.bytes)}?
-              <button className="rec-btn rec-danger rec-btn-sm" onClick={() => { invoke("delete_recording", { id: rec.id }).finally(onClose); }}>Delete</button>
-              <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => setConfirmDel(false)}>Cancel</button>
+              {t("Delete")} {fmtSize(rec.bytes)}?
+              <button className="rec-btn rec-danger rec-btn-sm" onClick={() => { invoke("delete_recording", { id: rec.id }).finally(onClose); }}>{t("Delete")}</button>
+              <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => setConfirmDel(false)}>{t("Cancel")}</button>
             </span>
           ) : (
-            <button className="rec-btn rec-icon" aria-label="Delete recording" onClick={() => setConfirmDel(true)}><Icon name="trash" size={15} /></button>
+            <button className="rec-btn rec-icon" aria-label={t("Delete recording")} onClick={() => setConfirmDel(true)}><Icon name="trash" size={15} /></button>
           )}
-          <button className="rec-btn rec-icon" aria-label="Close player" onClick={onClose}><Icon name="close" size={15} /></button>
+          <button className="rec-btn rec-icon" aria-label={t("Close player")} onClick={onClose}><Icon name="close" size={15} /></button>
         </div>
       </header>
 
@@ -471,18 +472,18 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
             {active && (
               <div className="rec-toast" key={`${active.kind}-${active.time}`}>
                 <span className={`rec-mk ${markClass(active)}`} />
-                <span className="rec-toast-title">{active.title}</span>
-                {active.detail && <span className="rec-toast-detail">{active.detail}</span>}
+                <span className="rec-toast-title">{tb(active.title)}</span>
+                {active.detail && <span className="rec-toast-detail">{tb(active.detail)}</span>}
                 <span className="rec-toast-time">{fmtClock(active.time)}</span>
               </div>
             )}
             {videoFailed ? (
               <div className="rec-stage-error" role="status">
                 <Icon name="warn" size={20} />
-                <span>This video can't be played. The file may have been moved or deleted.</span>
+                <span>{t("This video can't be played. The file may have been moved or deleted.")}</span>
               </div>
             ) : !playing && (
-              <button className="rec-stage-play" onClick={toggle} aria-label="Play"><Icon name="play" size={26} /></button>
+              <button className="rec-stage-play" onClick={toggle} aria-label={t("Play")}><Icon name="play" size={26} /></button>
             )}
             <span className="rec-badge rec-stage-rate">{rate}×</span>
           </div>
@@ -508,7 +509,7 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
                   className={`rec-mk rec-track-mk ${markClass(m)} ${selected === m ? "is-selected" : ""}`}
                   style={{ left: pct(toVideo(rec, m.time)) }}
                   onClick={(e) => { e.stopPropagation(); jump(m); }}
-                  aria-label={`${m.title} at ${fmtClock(m.time)}`} />
+                  aria-label={t("{0} at {1}", tb(m.title), fmtClock(m.time))} />
               ))}
               {hoverX !== null && (
                 <div className="rec-hover" style={{ left: `${hoverX * 100}%` }}>
@@ -516,7 +517,7 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
                 </div>
               )}
               <div className="rec-head" style={{ left: pct(now) }}><span /></div>
-              {gold && <span className="rec-gold-label">Gold lead</span>}
+              {gold && <span className="rec-gold-label">{t("Gold lead")}</span>}
             </div>
             <div className="rec-axis">
               {[0, 0.2, 0.4, 0.6, 0.8, 1].map(f => <span key={f}>{fmtClock(f * gameLength(rec))}</span>)}
@@ -525,22 +526,22 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
 
           <div className="rec-controls">
             <div className="rec-controls-group">
-              <button className="rec-btn rec-icon" onClick={() => prevM && jump(prevM)} disabled={!prevM} aria-label="Previous moment"><Icon name="prev" /></button>
-              <button className="rec-btn rec-step" onClick={() => seek(now - 5)} aria-label="Back 5 seconds">−5s</button>
-              <button className="rec-btn rec-playbtn" onClick={toggle} aria-label={playing ? "Pause" : "Play"}><Icon name={playing ? "pause" : "play"} size={18} /></button>
-              <button className="rec-btn rec-step" onClick={() => seek(now + 5)} aria-label="Forward 5 seconds">+5s</button>
-              <button className="rec-btn rec-icon" onClick={() => nextM && jump(nextM)} disabled={!nextM} aria-label="Next moment"><Icon name="next" /></button>
+              <button className="rec-btn rec-icon" onClick={() => prevM && jump(prevM)} disabled={!prevM} aria-label={t("Previous moment")}><Icon name="prev" /></button>
+              <button className="rec-btn rec-step" onClick={() => seek(now - 5)} aria-label={t("Back 5 seconds")}>−5s</button>
+              <button className="rec-btn rec-playbtn" onClick={toggle} aria-label={playing ? t("Pause") : t("Play")}><Icon name={playing ? "pause" : "play"} size={18} /></button>
+              <button className="rec-btn rec-step" onClick={() => seek(now + 5)} aria-label={t("Forward 5 seconds")}>+5s</button>
+              <button className="rec-btn rec-icon" onClick={() => nextM && jump(nextM)} disabled={!nextM} aria-label={t("Next moment")}><Icon name="next" /></button>
               <span className="rec-clock">{fmtClock(gameNow)} <span>/ {fmtClock(gameLength(rec))}</span></span>
             </div>
             <div className="rec-controls-group">
-              {([["kill", "Kills", "rec-mk-kill"], ["death", "Deaths", "rec-mk-death"], ["obj", "Objectives", "rec-mk-obj"],
-                ...(rec.mistakes?.length ? [["mistake", "Mistakes", "rec-mk-mistake"] as const] : [])] as const).map(([b, label, cls]) => (
+              {([["kill", t("Kills"), "rec-mk-kill"], ["death", t("Deaths"), "rec-mk-death"], ["obj", t("Objectives"), "rec-mk-obj"],
+                ...(rec.mistakes?.length ? [["mistake", t("Mistakes"), "rec-mk-mistake"] as const] : [])] as const).map(([b, label, cls]) => (
                 <button key={b} className={`rec-btn rec-filter ${show[b] ? "is-on" : ""}`} aria-pressed={show[b]}
                   onClick={() => setShow({ ...show, [b]: !show[b] })}>
                   <span className={`rec-mk rec-mk-sm ${cls}`} />{label}
                 </button>
               ))}
-              <div className="rec-seg" role="group" aria-label="Playback speed">
+              <div className="rec-seg" role="group" aria-label={t("Playback speed")}>
                 {[0.5, 1, 1.5, 2].map(v => (
                   <button key={v} className={`rec-btn ${rate === v ? "is-on" : ""}`} aria-pressed={rate === v} onClick={() => setRate(v)}>{v}×</button>
                 ))}
@@ -553,15 +554,15 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
 
         <aside className="rec-side">
           <div className="rec-side-head">
-            <h3>Key moments</h3>
-            <span>{moments.length} of {allMoments.filter(m => bucketOf(m)).length}</span>
+            <h3>{t("Key moments")}</h3>
+            <span>{t("{0} of {1}", moments.length, allMoments.filter(m => bucketOf(m)).length)}</span>
           </div>
           <div className="rec-side-list" ref={listRef}>
             {moments.length === 0 && (
               <div className="rec-empty">
                 {allMoments.length === 0
-                  ? "No key moments were captured for this game. The timeline still works for scrubbing."
-                  : "Every kind of moment is filtered out."}
+                  ? t("No key moments were captured for this game. The timeline still works for scrubbing.")
+                  : t("Every kind of moment is filtered out.")}
               </div>
             )}
             {moments.map((m, i) => (
@@ -569,17 +570,17 @@ export function RecordingPlayer({ rec, startAt, champions, onClose }: {
                 <span className="rec-row-time">{fmtClock(m.time)}</span>
                 <span className={`rec-mk ${markClass(m)}`} />
                 <span className="rec-row-text">
-                  <span className="rec-row-title">{m.title}</span>
-                  {m.detail && <span className="rec-row-detail">{m.detail}</span>}
+                  <span className="rec-row-title">{tb(m.title)}</span>
+                  {m.detail && <span className="rec-row-detail">{tb(m.detail)}</span>}
                 </span>
               </button>
             ))}
           </div>
           <div className="rec-keys">
-            <span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> moments</span>
+            <span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> {t("moments")}</span>
             <span><kbd>J</kbd> <kbd>L</kbd> ±5s</span>
-            <span><kbd>Space</kbd> play</span>
-            <span><kbd>I</kbd> <kbd>O</kbd> clip</span>
+            <span><kbd>{t("Space")}</kbd> {t("play")}</span>
+            <span><kbd>I</kbd> <kbd>O</kbd> {t("clip")}</span>
           </div>
         </aside>
       </div>
@@ -603,7 +604,7 @@ const clipFrom = (t: number, cur: ClipRange | null, len: number): ClipRange =>
 const clipTo = (t: number, cur: ClipRange | null): ClipRange =>
   ({ a: cur && cur.a < t - 1 ? cur.a : Math.max(0, t - CLIP_DEFAULT), b: t });
 
-const revealLabel = navigator.userAgent.includes("Windows") ? "Show in Explorer" : "Show in Finder";
+const revealLabel = navigator.userAgent.includes("Windows") ? t("Show in Explorer") : t("Show in Finder");
 
 /** Mark a range and copy it into an MP4 in Downloads. The backend copies
  * the samples without re-encoding, so the clip starts on the keyframe at or
@@ -634,15 +635,13 @@ function ClipBar({ rec, now, len, moment, champ, range, setRange }: {
 
   const early = done ? range!.a - done.start_secs : 0;
   return (
-    <div className="rec-clip" aria-label="Export a clip">
-      <span className="rec-clip-label"><Icon name="clip" size={14} />Clip</span>
-      <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => set(clipFrom(now, range, len))}>Set start</button>
-      <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => set(clipTo(now, range))}>Set end</button>
+    <div className="rec-clip" aria-label={t("Export a clip")}>
+      <span className="rec-clip-label"><Icon name="clip" size={14} />{t("Clip")}</span>
+      <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => set(clipFrom(now, range, len))}>{t("Set start")}</button>
+      <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => set(clipTo(now, range))}>{t("Set end")}</button>
       {moment && (
         <button className="rec-btn rec-btn-quiet rec-btn-sm"
-          onClick={() => set({ a: toVideo(rec, moment.time - CLIP_AROUND), b: toVideo(rec, moment.time + CLIP_AROUND) })}>
-          This moment ±{CLIP_AROUND}s
-        </button>
+          onClick={() => set({ a: toVideo(rec, moment.time - CLIP_AROUND), b: toVideo(rec, moment.time + CLIP_AROUND) })}>{t("This moment ±{0}s", CLIP_AROUND)}</button>
       )}
       {range ? (
         <>
@@ -650,26 +649,26 @@ function ClipBar({ rec, now, len, moment, champ, range, setRange }: {
             {fmtClock(range.a - offsetOf(rec))} – {fmtClock(range.b - offsetOf(rec))}
             <span> · {fmtClock(dur)}{estimate && !done ? ` · ~${fmtSize(estimate)}` : ""}</span>
           </span>
-          <button className="rec-btn rec-icon rec-clip-clear" aria-label="Clear clip" onClick={() => setRange(null)}><Icon name="close" size={13} /></button>
+          <button className="rec-btn rec-icon rec-clip-clear" aria-label={t("Clear clip")} onClick={() => setRange(null)}><Icon name="close" size={13} /></button>
           <span className="rec-clip-spacer" />
           {error && <span className="rec-clip-error" title={error}>{error}</span>}
           {done ? (
             <span className="rec-clip-done"
-              title={`Saved to Downloads · ${fmtClock(done.duration_secs)}${early > 0.05 ? ` · starts ${early.toFixed(1)} s early, on a keyframe` : ""}`}>
-              Saved · {fmtSize(done.bytes)}
+              title={t("Saved to Downloads · {0}{1}", fmtClock(done.duration_secs), early > 0.05 ? t(" · starts {0} s early, on a keyframe", early.toFixed(1)) : "")}>
+              {t("Saved")} · {fmtSize(done.bytes)}
               <button className="rec-btn rec-btn-quiet rec-btn-sm" onClick={() => { invoke("reveal_clip", { path: done.path }).catch(e => setError(String(e))); }}>
                 <Icon name="folder" size={14} />{revealLabel}
               </button>
             </span>
           ) : (
             <button className="rec-btn rec-btn-sm rec-clip-export" disabled={busy || dur < 1} onClick={exportClip}
-              title="Copied without re-encoding: starts on the keyframe up to 2 s before the start">
-              {busy ? "Exporting…" : "Export MP4"}
+              title={t("Copied without re-encoding: starts on the keyframe up to 2 s before the start")}>
+              {busy ? t("Exporting…") : t("Export MP4")}
             </button>
           )}
         </>
       ) : (
-        <span className="rec-clip-hint">Mark a start and an end to save a clip you can share.</span>
+        <span className="rec-clip-hint">{t("Mark a start and an end to save a clip you can share.")}</span>
       )}
     </div>
   );
@@ -695,26 +694,26 @@ export function RecordingsLibrary({ recordings, recordingOn, permission, status,
   const shown = expanded ? list : list.slice(0, 8);
 
   return (
-    <section className="rec-lib" aria-label="Recordings">
+    <section className="rec-lib" aria-label={t("Recordings")}>
       <div className="rec-lib-head">
         <div>
-          <h3 className="rec-lib-title">Recordings</h3>
+          <h3 className="rec-lib-title">{t("Recordings")}</h3>
           <div className="rec-lib-sub">
           {recordingOn
-            ? "Every game is recorded automatically. Keep the ones worth reviewing."
-            : "Recording is off. Turn on Record games to capture your next game."}
+            ? t("Every game is recorded automatically. Keep the ones worth reviewing.")
+            : t("Recording is off. Turn on Record games to capture your next game.")}
         </div>
         </div>
-        <button className="rec-btn rec-btn-quiet" onClick={() => invoke("open_recordings_folder").catch(() => {})}><Icon name="folder" size={14} />Open folder</button>
+        <button className="rec-btn rec-btn-quiet" onClick={() => invoke("open_recordings_folder").catch(() => {})}><Icon name="folder" size={14} />{t("Open folder")}</button>
       </div>
 
       {recordingOn && !permission ? (
         <div className="rec-alert" role="status">
           <div>
-            <div className="rec-alert-title">Screen Recording permission needed</div>
-            <div className="rec-alert-text">Allow QueryLoL in System Settings → Privacy &amp; Security → Screen Recording, then restart QueryLoL.</div>
+            <div className="rec-alert-title">{t("Screen Recording permission needed")}</div>
+            <div className="rec-alert-text">{t("Allow QueryLoL in System Settings → Privacy & Security → Screen Recording, then restart QueryLoL.")}</div>
           </div>
-          <button className="rec-btn rec-btn-quiet" onClick={() => invoke("open_screen_recording_settings").catch(() => {})}>Open System Settings</button>
+          <button className="rec-btn rec-btn-quiet" onClick={() => invoke("open_screen_recording_settings").catch(() => {})}>{t("Open System Settings")}</button>
         </div>
       ) : recordingOn && status.error ? (
         <RecordingNotice error={status.error} />
@@ -722,21 +721,21 @@ export function RecordingsLibrary({ recordings, recordingOn, permission, status,
 
       <div className="rec-storage">
         <div className="rec-storage-top">
-          <span className="rec-storage-used">{fmtSize(keptBytes + recentBytes)} used</span>
-          <span className="rec-storage-cap">Up to ~{fmtSize(scale)} with {KEEP_RECENT} recent games</span>
+          <span className="rec-storage-used">{t("{0} used", fmtSize(keptBytes + recentBytes))}</span>
+          <span className="rec-storage-cap">{t("Up to ~{0} with {1} recent games", fmtSize(scale), KEEP_RECENT)}</span>
         </div>
         <div className="rec-storage-bar">
           <span className="rec-storage-kept" style={{ width: `${(keptBytes / scale) * 100}%` }} />
           <span className="rec-storage-recent" style={{ width: `${(recentBytes / scale) * 100}%` }} />
         </div>
         <div className="rec-storage-legend">
-          <span><i className="rec-swatch rec-swatch-kept" />Kept · {kept.length} · {fmtSize(keptBytes)} · never deleted</span>
-          <span><i className="rec-swatch rec-swatch-recent" />Recent · {recent.length} of {KEEP_RECENT} · {fmtSize(recentBytes)} · oldest replaced first</span>
+          <span><i className="rec-swatch rec-swatch-kept" />{t("Kept · {0} · {1} · never deleted", kept.length, fmtSize(keptBytes))}</span>
+          <span><i className="rec-swatch rec-swatch-recent" />{t("Recent · {0} of {1} · {2} · oldest replaced first", recent.length, KEEP_RECENT, fmtSize(recentBytes))}</span>
         </div>
       </div>
 
       <div className="rec-tabs" role="tablist">
-        {([["all", "All", recordings.length], ["kept", "Kept", kept.length]] as const).map(([id, label, n]) => (
+        {([["all", t("All"), recordings.length], ["kept", t("Kept|many"), kept.length]] as const).map(([id, label, n]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={`rec-tab ${tab === id ? "is-on" : ""}`} onClick={() => setTab(id)}>
             {label} <span className="rec-tab-count">{n}</span>
           </button>
@@ -745,8 +744,8 @@ export function RecordingsLibrary({ recordings, recordingOn, permission, status,
 
       {list.length === 0 ? (
         <div className="rec-empty rec-lib-empty">
-          {tab === "kept" ? "Recordings you keep show up here and are never deleted automatically."
-            : recordingOn ? "Your next game will show up here." : "Turn on Record games to start."}
+          {tab === "kept" ? t("Recordings you keep show up here and are never deleted automatically.")
+            : recordingOn ? t("Your next game will show up here.") : t("Turn on Record games to start.")}
         </div>
       ) : (
         <div className="rec-grid">
@@ -757,7 +756,7 @@ export function RecordingsLibrary({ recordings, recordingOn, permission, status,
       )}
       {list.length > 8 && (
         <button className="rec-btn rec-btn-quiet rec-more" onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Show fewer" : `Show all ${list.length}`}
+          {expanded ? t("Show fewer") : t("Show all {0}", list.length)}
         </button>
       )}
     </section>
@@ -777,20 +776,20 @@ function RecordingTile({ rec: r, champ, iconUrl, onWatch }: {
     return (
       <div className="rec-tile rec-tile-deleted">
         <Icon name="trash" size={18} />
-        <span>Recording deleted</span>
-        <span className="rec-tile-deleted-meta">{fmtSize(r.bytes)} freed</span>
-        <button className="rec-btn rec-btn-quiet" onClick={del.undo}>Undo</button>
+        <span>{t("Recording deleted")}</span>
+        <span className="rec-tile-deleted-meta">{t("{0} freed", fmtSize(r.bytes))}</span>
+        <button className="rec-btn rec-btn-quiet" onClick={del.undo}>{t("Undo")}</button>
       </div>
     );
   }
   return (
     <div className="rec-tile">
-      <button className="rec-tile-thumb" onClick={() => onWatch(r, at)} aria-label={`Watch ${resultLabel(r)} from ${fmtWhen(r.created_at)}`}>
+      <button className="rec-tile-thumb" onClick={() => onWatch(r, at)} aria-label={t("Watch {0} from {1}", resultLabel(r), fmtWhen(r.created_at))}>
         <Thumb rec={r} at={at + LEAD} />
         <span className="rec-thumb-shade" />
         <span className="rec-tile-play"><Icon name="play" size={16} /></span>
         <span className="rec-badge rec-tile-len">{fmtClock(gameLength(r))}</span>
-        {best && <span className="rec-tile-moment">{best.title} · {fmtClock(best.time)}</span>}
+        {best && <span className="rec-tile-moment">{tb(best.title)} · {fmtClock(best.time)}</span>}
       </button>
       <div className="rec-tile-body">
         {champ && <img className="rec-tile-champ" src={iconUrl(champ.key)} alt={champ.name} />}
@@ -803,7 +802,7 @@ function RecordingTile({ rec: r, champ, iconUrl, onWatch }: {
         </div>
         <div className="rec-tile-actions">
           <KeepButton rec={r} compact />
-          <button className="rec-btn rec-tile-del" onClick={del.start} aria-label="Delete recording" title="Delete recording">
+          <button className="rec-btn rec-tile-del" onClick={del.start} aria-label={t("Delete recording")} title={t("Delete recording")}>
             <Icon name="trash" size={14} />
           </button>
         </div>
@@ -817,7 +816,7 @@ export function RecordingNotice({ error }: { error: string }) {
   return (
     <div className="rec-alert rec-alert-soft" role="status">
       <div>
-        <div className="rec-alert-title">The last game wasn't fully recorded</div>
+        <div className="rec-alert-title">{t("The last game wasn't fully recorded")}</div>
         <div className="rec-alert-text">{error}.</div>
       </div>
     </div>
@@ -826,7 +825,7 @@ export function RecordingNotice({ error }: { error: string }) {
 
 /** Shown in the live game header while the game is being recorded. */
 export function RecIndicator() {
-  return <span className="rec-live" title="This game is being recorded"><span className="rec-live-dot" />REC</span>;
+  return <span className="rec-live" title={t("This game is being recorded")}><span className="rec-live-dot" />REC</span>;
 }
 
 /** The small "Watch" pill for a match history row. */
@@ -834,8 +833,8 @@ export function WatchPill({ rec, onWatch }: { rec: Recording; onWatch: (rec: Rec
   const best = bestMoment(rec);
   return (
     <button className="rec-pill" onClick={(e) => { e.stopPropagation(); onWatch(rec, best ? toVideo(rec, best.time - LEAD) : 0); }}
-      title="Watch the recording of this game">
-      <Icon name="play" size={10} />Watch
+      title={t("Watch the recording of this game")}>
+      <Icon name="play" size={10} />{t("Watch")}
     </button>
   );
 }

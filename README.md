@@ -4,7 +4,9 @@ A desktop companion app for League of Legends that auto-configures optimal build
 
 Built with **Tauri** (Rust) + **React** (TypeScript). Lightweight (~15MB), no Overwolf, no Electron. Optionally records your games and lets you jump straight to every kill, death and objective.
 
-**🌐 Website:** https://ishtartec.github.io/query-lol-desktop/ · **⬇️ [Download latest release](https://github.com/ishtartec/query-lol-desktop/releases/latest)**
+**🌐 Website:** https://ishtartec.github.io/query-lol-desktop/ · **⬇️ [Download latest release](https://github.com/victorcarmo2003/query-lol-desktop/releases/latest)**
+
+> Fork of [ishtartec/query-lol-desktop](https://github.com/ishtartec/query-lol-desktop) with a native in-game panel, enemy spell timers and a pick advisor.
 
 ---
 
@@ -24,6 +26,13 @@ The matchup phases over an 18-level grid vs your lane opponent — per-level adv
 Real-time recommended build, gold diff, and a full scoreboard with player ranks, OTP and win-streak labels.
 
 ![Live game scoreboard and recommended build](docs/screenshots/live-game.png)
+
+### In-Game Overlay (Windows)
+The panel on the right stays on during the game: your CS per minute, gold per minute and KDA against the average of a rank at that minute of the game, the next items with the gold still missing (they follow what you already bought and whether the enemies deal more physical or magic damage), and the item gold of every lane. Holding TAB adds the level plan under it.
+
+![The overlay over a game, next to the scoreboard](docs/screenshots/overlay-in-game.png)
+
+<img src="docs/screenshots/overlay-panel.png" alt="Stats panel with rank average, next items and lane gold, above the level plan" width="380"> <img src="docs/screenshots/overlay-settings.png" alt="In-game settings with a switch per part and the rank to compare with" width="372">
 
 ### Post-Game Analysis
 The recording of the game you just played, ready to watch from your best moment, above the full scoreboard for both teams — damage, KP, CS, vision and gold per player, with the best in each team marked in gold, plus MVP and multikill badges.
@@ -68,7 +77,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Manual "Apply" button when auto-apply is disabled
 
 ### Champion Select — Drafting Intelligence
-- **Pick recommendations** — scrollable carousel of suggested champions scored 0-100, factoring in enemy counters, ally synergies, and meta strength
+- **Pick advisor** — says when a champion you know struggles into your lane opponent and which other one of yours does better, next to the best counters and the strongest picks of the patch. Uses your client mastery and recent games, the matchup win rate (blended with each champion's average when there are few games), and what your team is missing. Numbers come from OP.GG at your own rank, worldwide. The headline is always one of your champions when you have any for the lane, and rare picks carried by specialists are discounted. Only lists champions you can pick. Before the enemy laner shows up it works against the most common ones; enemy lanes the client hides are estimated from where each champion is usually played
 - **Ban suggestions** — top ban candidates for your position with win rate and pick rate, one-click ban
 - **Matchup win rates** — per-enemy win rate badges (green = favorable, red = unfavorable). Falls back to a curve-based estimate (italic, dashed border, `~XX%`) when OP.GG has no per-matchup data
 - **Team composition callouts** — analyzes your team's traits (engage / frontline / peel / scaling / burst) and surfaces strengths and gaps as color-coded callouts
@@ -126,11 +135,13 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - **Recall optimizer** — checks your current gold against the next reachable item from your build. Shows `1300g Lost Chapter` or pulses gold with `B Lost Chapter` when you can afford it
 - **Wave state advisor** — during lane phase, recommends an action based on your CS diff vs lane opponent: *Push prio · roam* / *Push wave* / *Hold wave* / *Last-hit safe* / *Freeze cerca torre*
 - **Vision target advisor** — compares your ward score against the Gold-elo benchmark for your role (SUP 1.5/min, JNG 0.9/min, others 0.6/min). Soft red warning when you're <70% of target
-- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Uses macOS `say` (Samantha voice) or Windows SAPI (en-US). Toggle from the settings menu. Currently speaks:
+- **Voice cues (TTS)** — optional audio alerts for time-critical events that you can't see in the visual overlay during play. Spoken in the interface language by Alpha, a Japanese voice with a strong accent ([Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), recorded cues; champions and items by their English name); macOS uses `say`. The settings have a button to hear it. Currently speaks:
   - *"Caitlyn completed Wit's End"* when an enemy buys a ≥2500g item (60s cooldown per item)
   - *"Recall ready, Lost Chapter"* when you can afford a key item (90s cooldown)
   - *"Place wards"* every 3 minutes if your vision score is <50% of target
   - *"Drake spawning in 30 seconds"* — once per spawn instance for Drake / Voidgrubs / Herald / Baron
+- **Live stats panel** (Windows) — always-on, click-through: CS/min, estimated gold/min and KDA against the average of your rank (or any rank you pick) for your role, the next items to buy with the gold still missing, and the item gold of every lane matchup. Drawn natively, without a webview
+- **Spell timers on the scoreboard** (Windows) — hold TAB and click an enemy spell to time it, right-click to cancel. Times count the enemy's boots and, for Teleport, their level; a "?" means the spell may already be back if they have Cosmic Insight or, for a top laner's Teleport, have just finished the lane quest, which the game does not show. Click again when they use a spell while only the "?" is left: that proves the rune, and their timers are exact for the rest of the match. The click still reaches the game, so its own chat ping works. Line the boxes up once with Settings → On-screen layout → Place. The gear that shows on the left with TAB turns each part on or off without leaving the game. Needs the game in borderless mode
 - **In-game overlay** — hold TAB to show a compact overlay with all the above plus lane gold diffs, objective timers, and a **5-level plan preview** (current level + next 4 with actions, advantage, and spike warnings). Borderless windowed mode, configurable position
 - **Player profiles** — click any player to view their match history in an overlay
 
@@ -166,10 +177,12 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 - Region selector
 - Auto-apply toggle
 - Match found notification toggle (native notification when the ready check pops while QueryLoL is in the background; you still accept in the client)
-- Voice cues toggle (TTS audio alerts during the game)
+- Interface language: Portuguese, English, Spanish, French or German. Covers the app, the in-game panel and the voice cues
+- Voice cues toggle (TTS audio alerts during the game), with a button to hear them
 - Record games toggle (macOS and Windows)
 - Flash key (auto-detected from your recent games, or forced to D / F)
-- Overlay position selector (Off / Top-Left / Top-Right / Bottom-Left / Bottom-Right / Center)
+- Rank to compare your stats with (yours by default)
+- Overlay position selector (Off / Under the stats panel (Windows) / Top-Left / Top-Right / Bottom-Left / Bottom-Right / Center)
 - All settings persisted across sessions
 
 ### Auto-Update
@@ -180,7 +193,7 @@ Today's recap, your champion pool per role (core, practice, consider dropping), 
 
 ## Download & Install
 
-Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available from the [Releases](../../releases/latest) page.
+Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available from the [Releases](../../releases/latest) page; a release may carry only one of them.
 
 ### Windows
 
@@ -203,7 +216,7 @@ Pre-built binaries for **Windows** (.exe) and **macOS** (.dmg) are available fro
 
 ### In-Game Overlay
 
-During a match, hold **TAB** to show a compact overlay with gold diff, enemy KDA/items/spells, and objective timers. The overlay position can be configured from the settings menu (gear icon) (Top-Left, Top-Right, Bottom-Left, Bottom-Right, Center, or Off). Requires **Borderless** display mode in League of Legends.
+During a match, hold **TAB** to show a compact overlay with gold diff, enemy KDA/items/spells, and objective timers. The overlay position can be configured from the settings menu (gear icon) (Under the stats panel on Windows, Top-Left, Top-Right, Bottom-Left, Bottom-Right, Center, or Off). Requires **Borderless** display mode in League of Legends.
 
 ---
 

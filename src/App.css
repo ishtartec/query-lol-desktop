@@ -157,8 +157,8 @@
 .settings-group:last-child { border-bottom: none; }
 .settings-group .q-label { color: var(--text-muted); }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.settings-row-label { font-size: 13px; font-weight: 600; }
-.settings-row-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 4px; }
+.settings-row-label { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; }
+.settings-row-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); display: block; line-height: 1.4; }
 .rank-iron { color: #8a8a8a; background: rgba(138,138,138,0.12); }
 .rank-bronze { color: #b08d57; background: rgba(176,141,87,0.12); }
 .rank-silver { color: #a0b0c0; background: rgba(160,176,192,0.12); }
@@ -276,7 +276,7 @@
   gap: 10px;
 }
 
-/* Recommendations bar (top): pick suggestions before you lock in. */
+/* Bar on top of champion select (ARAM bench). */
 .cs-recs-bar {
   display: flex; align-items: center; gap: 14px; flex-shrink: 0;
   background: var(--bg-card); border: 1px solid var(--border);
@@ -288,52 +288,6 @@
 }
 .cs-recs-scroll { display: flex; gap: 8px; overflow-x: auto; flex: 1; padding-bottom: 2px; }
 .cs-recs-scroll::-webkit-scrollbar { height: 0; }
-.cs-recs-bar-v2 { flex-direction: column; align-items: stretch; gap: 10px; }
-.cs-recs-bar-v2 .cs-recs-scroll { gap: 10px; align-items: stretch; }
-
-.cs-rec-card {
-  display: flex; flex-direction: column; gap: 8px;
-  min-width: 180px; max-width: 220px; padding: 10px 12px; flex-shrink: 0;
-  background: var(--surface-2); border: 1px solid transparent; border-radius: var(--radius-md);
-  cursor: pointer; text-align: left; font-family: inherit; color: inherit;
-  transition: border-color .15s ease, background .15s ease, transform .08s ease;
-  animation: rec-fade-in .22s ease-out;
-}
-.cs-rec-card:hover { border-color: var(--accent-gold-line); background: var(--surface-3); }
-.cs-rec-card:active { transform: scale(0.98); }
-.cs-rec-card:focus-visible { outline: 2px solid var(--accent-gold); outline-offset: 2px; }
-@keyframes rec-fade-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
-
-.cs-rec-card-head { display: flex; align-items: center; gap: 10px; }
-.cs-rec-card-head img { border-radius: 9px; }
-.cs-rec-card-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
-.cs-rec-card-meta .draft-champ-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cs-rec-card-score { display: flex; align-items: center; gap: 8px; }
-.cs-rec-tier {
-  min-width: 22px; height: 20px; padding: 0 6px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
-  font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
-}
-/* Tiers by lightness first, so S/A/B/C/D stay apart without colour. */
-.tier-S { background: var(--accent-gold); color: var(--bg-primary); }
-.tier-A { background: rgba(200,155,60,.22); color: var(--accent-gold-text); }
-.tier-B { background: var(--border-strong); color: var(--text-primary); }
-.tier-C { background: var(--surface-3); color: var(--text-secondary); }
-.tier-D { background: transparent; color: var(--text-muted); border: 1px solid var(--border-strong); }
-.cs-rec-score-num { font-size: 15px; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
-
-.cs-rec-card-foot { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.cs-rec-cat {
-  height: 20px; padding: 0 7px; border-radius: 999px; display: inline-flex; align-items: center;
-  font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; background: var(--surface-3);
-}
-.cat-safe    { color: var(--text-secondary); }
-.cat-counter { color: var(--accent-gold-text); }
-.cat-comfort { color: #b9a6ff; }
-.cat-synergy { color: var(--ally); }
-.cs-rec-reason { font-size: 11px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
-.cs-rec-reason + .cs-rec-reason::before { content: "· "; }
-.reason-counter, .reason-comfort, .reason-synergy, .reason-meta { color: var(--text-secondary); }
-
 /* ARAM Bench */
 .aram-bench-chip {
   display: flex; align-items: center; gap: 10px; flex-shrink: 0; position: relative;
@@ -726,7 +680,8 @@
 .mh-ago { font-size: 12px; color: var(--text-muted); width: 64px; text-align: right; flex-shrink: 0; }
 
 /* === Live Game === */
-.lg-layout { flex: 1; animation: slideUp 0.25s ease; display: flex; flex-direction: column; gap: 16px; }
+.lg-layout { flex: 1; min-height: 0; overflow-y: auto; animation: slideUp 0.25s ease; display: flex; flex-direction: column; gap: 16px; }
+.lg-layout > * { flex-shrink: 0; }
 
 /* Top row: time, team gold, objectives. */
 .lg-state { display: grid; grid-template-columns: 190px minmax(0, 1fr) 250px; gap: 16px; }
@@ -1504,16 +1459,39 @@
 .postgame-layout .perf-bar-fill.perf-below { background: var(--negative); }
 
 /* ==== Overlay (TAB) ====
-   A transparent, click-through window over the game: stacked cards at
-   high opacity, nothing that needs hovering, no emoji. */
+   A transparent, click-through window over the game: stacked sheets of
+   clear glass, nothing that needs hovering, no emoji. */
 .overlay {
   font-family: Inter, -apple-system, sans-serif; color: var(--text-primary);
   display: flex; flex-direction: column; gap: 8px; width: 340px; box-sizing: border-box;
 }
+/* Smoked glass: this much text needs a darker sheet than the native panel
+   (hud_windows.rs), and it is only there while TAB is held. No borders. */
 .ov-card {
-  background: rgba(10, 14, 19, 0.9); border: 1px solid rgba(232, 228, 222, 0.1);
-  border-radius: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(150deg, rgba(255,255,255,.07), rgba(255,255,255,0) 45%), rgba(9, 13, 20, .66);
+  border-radius: 14px;
 }
+.overlay {
+  text-shadow: 0 0 2px rgba(5,8,12,.85), 0 1px 3px rgba(5,8,12,.8);
+  --surface-2: rgba(255,255,255,.07); --surface-3: rgba(255,255,255,.08);
+  --text-primary: #fff; --text-secondary: #e6eaf0; --text-muted: #c3cbd6;
+  --positive: #4df0a0; --negative: #ff7587; --ally: #7cc0ff; --enemy: #ff7587; --accent-gold-text: #ffcf66;
+}
+.overlay .ov-tac-ready { text-shadow: none; }
+/* Colour on the number itself, no pill or bar behind it. */
+.overlay .ov-card :is(.ov-total-diff, .ov-lane-diff, .ov-plan-row-now) { background: none; }
+.overlay .ov-total-diff { font-size: 15px; }
+.overlay .ov-lane-diff { font-size: 14px; }
+.overlay .ov-lane-gold { font-size: 13px; font-weight: 600; }
+.overlay .ov-timer { font-size: 13px; }
+.overlay .ov-score-label { font-size: 11px; }
+.overlay .ov-tac-chip, .overlay .ov-obj-chip { font-size: 13px; }
+.overlay .ov-tac-chip:not([class*="recall"], [class*="good"], [class*="bad"], [class*="vision"]) { color: var(--text-primary); }
+.overlay .ov-plan-header-title { font-size: 11px; color: var(--accent-gold-text); }
+.overlay .ov-plan-row { height: 26px; }
+.overlay .ov-plan-action { font-size: 13px; }
+.overlay .ov-plan-lvl, .overlay .ov-plan-adv, .overlay .ov-plan-next { font-size: 12.5px; }
+.overlay .ov-plan-row-now .ov-plan-action { color: var(--accent-gold-text); font-weight: 800; }
 
 .ov-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; }
 .ov-score { display: flex; flex-direction: column; align-items: center; width: 44px; font-size: 22px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -1540,7 +1518,7 @@
 .ov-champ-lvl {
   position: absolute; bottom: -3px; right: -3px; min-width: 14px; height: 14px; padding: 0 2px; box-sizing: border-box;
   display: flex; align-items: center; justify-content: center;
-  font-size: 9px; font-weight: 700; background: var(--bg-primary); border: 1px solid var(--border-strong); border-radius: 4px;
+  font-size: 9px; font-weight: 700; background: rgba(10,14,19,.72); border-radius: 5px;
 }
 .ov-lane-enemy .ov-champ-lvl { right: auto; left: -3px; }
 .ov-lane-center { display: flex; justify-content: center; }
@@ -1560,7 +1538,7 @@
 
 /* ==== Daily Summary ==== */
 .daily-summary { display: flex; align-items: center; gap: 32px; padding: 16px 22px; margin-bottom: 16px; }
-.daily-title { width: 52px; flex-shrink: 0; }
+.daily-title { min-width: 52px; flex-shrink: 0; }
 .daily-stats { display: flex; align-items: center; gap: 32px; flex-wrap: wrap; row-gap: 12px; }
 .daily-stat { display: flex; flex-direction: column; gap: 2px; }
 .daily-stat-value { font-size: 24px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--text-primary); }
@@ -1632,7 +1610,7 @@
 .ov-dead-tag {
   height: 26px; padding: 0 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px;
   font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
-  background: rgba(10,14,19,.9); border: 1px solid rgba(232,228,222,.12); color: #b8c0cc;
+  background: rgba(10,14,19,.36); color: #dde2e8;
 }
 .ov-dead-pos { font-weight: 800; }
 .ov-dead-label { font-weight: 600; }
@@ -1754,3 +1732,5 @@
 .dprof-legend { font-size: 12px; color: var(--text-secondary); }
 .dprof-note { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
 .dprof-resist { font-size: 12px; color: var(--text-secondary); }
+
+.lg-hud-hidden { grid-column: 1 / -1; margin: 0; padding: 12px 16px; border-radius: 12px; background: var(--negative-soft); color: var(--text-primary); font-size: 13.5px; }

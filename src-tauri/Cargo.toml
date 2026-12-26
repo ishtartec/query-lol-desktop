@@ -1,6 +1,6 @@
 [package]
 name = "query-lol-desktop"
-version = "0.28.0"
+version = "0.30.4"
 description = "Auto-configure optimal League of Legends builds"
 authors = ["you"]
 edition = "2021"
@@ -17,6 +17,7 @@ tauri = { version = "2", features = ["macos-private-api", "protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
@@ -24,6 +25,8 @@ tokio = { version = "1", features = ["full"] }
 base64 = "0.22"
 log = "0.4"
 env_logger = "0.11"
+
+[target.'cfg(not(windows))'.dependencies]
 device_query = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -37,19 +40,29 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-numerics = "0.2"
 # 0.19 is the last release on windows 0.61; it has process loopback.
 wasapi = "0.19"
 tauri-plugin-notification = "2"

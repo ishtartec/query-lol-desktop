@@ -1,9 +1,15 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { listen } from "@tauri-apps/api/event";
+import { initLanguage } from "./i18n";
 
 async function init() {
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const label = getCurrentWebviewWindow().label;
+
+  // The app's texts are looked up as its modules load.
+  await initLanguage();
+  listen("language-changed", () => location.reload());
 
   const { default: Component } = await import("./App");
 

@@ -37,6 +37,9 @@ pub struct DraftPlayer {
     pub champion_id: i64,
     pub position: String,
     pub is_local: bool,
+    /// The client did not say; `position` is our guess.
+    #[serde(default)]
+    pub position_estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,20 +48,6 @@ pub struct DraftState {
     pub enemies: Vec<DraftPlayer>,
     pub ally_bans: Vec<i64>,
     pub enemy_bans: Vec<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PickRecommendation {
-    pub champion_id: i64,
-    pub score: f64,
-    pub win_rate: f64,
-    pub meta_wr: f64,
-    pub counter_bonus: f64,
-    pub comfort_score: f64,
-    pub comfort_games: i32,
-    pub counters_count: i32,
-    pub synergies_count: i32,
-    pub top_counter_targets: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,12 +68,11 @@ pub struct AppState {
     pub build_alternatives: Option<BuildAlternatives>,
     pub counters: std::collections::HashMap<String, f64>,
     pub draft: Option<DraftState>,
-    pub recommendations: Vec<PickRecommendation>,
+    pub advice: Option<crate::advisor::PickAdvice>,
     pub ranked: Option<RankedInfo>,
     pub lp_history: Vec<crate::config::LpEntry>,
     pub ban_suggestions: Vec<BanSuggestion>,
     pub ban_phase_active: bool,
-    pub comfort_picks: Vec<ComfortPick>,
     pub match_history: Vec<MatchHistoryEntry>,
     pub live_game: Option<LiveGameState>,
     pub prediction: Option<GamePrediction>,
@@ -95,6 +83,7 @@ pub struct AppState {
     pub aram_bench: Vec<AramBenchChampion>,
     pub auto_apply: bool,
     pub tts_enabled: bool,
+    pub language: String,
     /// Record games to disk (macOS only; off until the user opts in, since
     /// it triggers the Screen Recording permission prompt).
     pub record_games: bool,
@@ -107,7 +96,7 @@ pub struct AppState {
     pub recording_permission: bool,
     pub recording: RecordingStatus,
     pub region: String,
-    #[serde(skip)]
+    /// "panel" follows the native panel (Windows only).
     pub overlay_position: String,
     /// "auto" | "D" | "F" | "off". Which key Flash goes on when we apply
     /// spells; OP.GG reports the most common order, which is not the user's.
@@ -121,6 +110,13 @@ pub struct AppState {
     /// the current account (hydrated with `lp_history`).
     pub game_goal: Option<crate::config::GameGoal>,
     pub goal_history: Vec<crate::config::GoalOutcome>,
+    /// Native in-game HUD (Windows only): switches, layout, and whether the
+    /// player is placing it right now.
+    pub hud_supported: bool,
+    pub hud: crate::hud::HudConfig,
+    pub hud_editing: bool,
+    /// The game was last seen in exclusive full screen, which hides the HUD.
+    pub game_fullscreen: bool,
 }
 
 // --- Post-game stats ---
@@ -247,12 +243,11 @@ impl Default for AppState {
             build_alternatives: None,
             counters: std::collections::HashMap::new(),
             draft: None,
-            recommendations: vec![],
+            advice: None,
             ranked: None,
             lp_history: vec![],
             ban_suggestions: vec![],
             ban_phase_active: false,
-            comfort_picks: vec![],
             match_history: vec![],
             prediction: None,
             live_game: None,
@@ -262,18 +257,23 @@ impl Default for AppState {
             aram_bench: vec![],
             auto_apply: true,
             tts_enabled: false,
+            language: String::new(),
             record_games: false,
             match_found_notify: true,
             recording_supported: crate::recorder::SUPPORTED,
             recording_permission: false,
             recording: RecordingStatus::default(),
             region: "euw".to_string(),
-            overlay_position: "top-left".to_string(),
+            overlay_position: if cfg!(windows) { "panel" } else { "top-left" }.to_string(),
             flash_key: "auto".to_string(),
             flash_key_detected: None,
             matchup: None,
             game_goal: None,
             goal_history: vec![],
+            hud_supported: cfg!(windows),
+            hud: Default::default(),
+            hud_editing: false,
+            game_fullscreen: false,
         }
     }
 }
@@ -323,6 +323,15 @@ pub struct ChampSelectAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpggResponse {
     pub data: OpggChampionData,
+    #[serde(default)]
+    pub meta: OpggMeta,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OpggMeta {
+    /// The patch, as in "16.24".
+    #[serde(default)]
+    pub version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -502,6 +511,9 @@ pub struct OpggPositionStats {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpggPositionWinRate {
+    /// Share of the champion's games played in this lane.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub role_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
     pub win_rate: f64,
     #[serde(default, deserialize_with = "null_as_default")]
@@ -543,6 +555,15 @@ pub struct BuildAlternatives {
     /// their pick rate, so situational advice only names items it buys.
     #[serde(default)]
     pub item_pool: Vec<PoolItem>,
+    /// Every core the source lists, most played first.
+    #[serde(default)]
+    pub core_paths: Vec<CorePath>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CorePath {
+    pub ids: Vec<i64>,
+    pub games: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -600,7 +621,6 @@ pub struct ItemOption {
 
 pub struct ChampionFetchResult {
     pub build: ChampionBuild,
-    pub counters: std::collections::HashMap<i64, f64>,
     /// Games per lane opponent — the sample size behind each matchup.
     pub counter_games: std::collections::HashMap<i64, i64>,
     pub alternatives: BuildAlternatives,
@@ -673,13 +693,6 @@ pub struct BanSuggestion {
 
 // --- Comfort picks ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComfortPick {
-    pub champion_id: i64,
-    pub games_played: i32,
-    pub meta_win_rate: f64,
-}
-
 // --- Match history ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -751,6 +764,28 @@ pub struct LiveGameState {
     pub recommended_build: Option<ChampionBuild>,
     #[serde(default)]
     pub recommended_alternatives: Option<BuildAlternatives>,
+    /// Average KDA on the player's champion and lane.
+    #[serde(default)]
+    pub champion_kda: Option<ChampionKda>,
+    /// The player's whole build, bought and to buy, worked out on every poll.
+    #[serde(default)]
+    pub build_plan: Vec<BuildStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildStep {
+    pub id: i64,
+    pub owned: bool,
+    /// Gold still missing. Only on the next one to buy.
+    pub missing: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChampionKda {
+    /// The rank it was asked for.
+    pub tier: String,
+    /// None when there are too few games.
+    pub kda: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -783,6 +818,18 @@ pub struct LiveGamePlayer {
     pub live: Option<LivePlayerStats>,
 }
 
+/// Seconds a summoner spell takes to come back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Cooldown {
+    /// From what the game shows: the spell, the boots and the level.
+    pub full: f64,
+    /// With what the game does not show: the Cosmic Insight rune and the top
+    /// lane quest. The same as `full` when the player cannot have them.
+    pub earliest: f64,
+    /// With the rune for sure; None for players without its tree.
+    pub with_rune: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LivePlayerStats {
     pub kills: i64,
@@ -797,6 +844,12 @@ pub struct LivePlayerStats {
     pub spell2_id: i64,
     #[serde(default)]
     pub ward_score: f64,
+    /// Cooldown of each spell if used now; None for the ones not timed.
+    #[serde(default)]
+    pub spell_cooldowns: [Option<Cooldown>; 2],
+    /// Place in the list the game reports, which is the scoreboard's order.
+    #[serde(default)]
+    pub slot: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
