@@ -1754,3 +1754,10 @@
 .dprof-legend { font-size: 12px; color: var(--text-secondary); }
 .dprof-note { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
 .dprof-resist { font-size: 12px; color: var(--text-secondary); }
+
+/* Local player and side badge in the in-game view. */
+.lg-player-local { background: rgba(200, 155, 60, .07); }
+.lg-player-local .lg-player-name { color: var(--accent-gold-text); }
+.lg-side { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; }
+.lg-side-blue { color: var(--ally); background: rgba(111, 182, 255, .12); }
+.lg-side-red { color: var(--enemy); background: rgba(232, 84, 105, .12); }
