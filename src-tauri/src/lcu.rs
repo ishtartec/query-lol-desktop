@@ -1585,7 +1585,7 @@ pub async fn get_current_queue(creds: &LcuCredentials) -> Result<(i64, String), 
 }
 
 /// Get live game session info (players in current game).
-pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, my_name: &str) -> Result<LiveGameState, String> {
+pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, my_puuid: Option<&str>, my_name: &str) -> Result<LiveGameState, String> {
     let client = lcu_client();
     let resp = client
         .get(lcu_url(creds, "/lol-gameflow/v1/session"))
@@ -1662,6 +1662,7 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
                     champ_kda: 0.0,
                     history_games: 0,
                     premade_group: None,
+                    is_local: false,
                     live: None,
                 },
                 summoner_id: sid,
@@ -1685,10 +1686,24 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
 
     info!("Live game roster from LCU session: teamOne {}, teamTwo {}", team_one_raw.len(), team_two_raw.len());
 
-    // Resolve which team the local player is on. Try summoner_id first, then
-    // fall back to summoner-name matching (post-Riot-ID clients sometimes omit
-    // summoner_id entirely, leaving team detection inverted).
-    if let Some(sid) = my_summoner_id.filter(|s| *s > 0) {
+    // Resolve which team the local player is on. The puuid is the only
+    // identifier every client version still fills in, so it goes first; then
+    // summoner_id, then the name (post-Riot-ID clients sometimes omit
+    // summoner_id entirely, and an unresolved team silently defaulted to
+    // teamOne — blue side — which inverted every red-side game).
+    if let Some(pu) = my_puuid.filter(|p| !p.is_empty()) {
+        for r in team_one_raw.iter_mut().chain(team_two_raw.iter_mut()) {
+            if r.puuid == pu { r.player.is_local = true; }
+        }
+        if team_one_raw.iter().any(|r| r.puuid == pu) {
+            my_team_is_one = true;
+            team_resolved = true;
+        } else if team_two_raw.iter().any(|r| r.puuid == pu) {
+            my_team_is_one = false;
+            team_resolved = true;
+        }
+    }
+    if let Some(sid) = my_summoner_id.filter(|s| *s > 0 && !team_resolved) {
         if team_one_raw.iter().any(|r| r.summoner_id == sid) {
             my_team_is_one = true;
             team_resolved = true;
@@ -1712,7 +1727,16 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
         }
     }
     if !team_resolved {
-        log::warn!("get_live_game: could not resolve local player team (sid={:?}, name='{}') — defaulting to team_one", my_summoner_id, my_name);
+        log::warn!("get_live_game: could not resolve local player team (sid={:?}, name='{}') — defaulting to team_one; the Live Client poll will correct it", my_summoner_id, my_name);
+    }
+    // Without a puuid match, flag the local player by summoner id or name.
+    if !team_one_raw.iter().chain(team_two_raw.iter()).any(|r| r.player.is_local) {
+        let target = name_key(my_name);
+        for r in team_one_raw.iter_mut().chain(team_two_raw.iter_mut()) {
+            let by_sid = my_summoner_id.is_some_and(|s| s > 0 && r.summoner_id == s);
+            let by_name = !target.is_empty() && name_key(&r.player.summoner_name) == target;
+            if by_sid || by_name { r.player.is_local = true; break; }
+        }
     }
 
     // Mark enemy teams before merging
@@ -1935,7 +1959,8 @@ pub async fn get_live_game(creds: &LcuCredentials, my_summoner_id: Option<i64>, 
     }
 
     info!("Live game: {} allies, {} enemies with ranks", allies.len(), enemies.len());
-    Ok(LiveGameState { queue_id, queue_name, allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None })
+    Ok(LiveGameState { queue_id, queue_name, allies, enemies, live_data: None, recommended_build: None, recommended_alternatives: None,
+        side: if !team_resolved { String::new() } else if my_team_is_one { "blue".into() } else { "red".into() } })
 }
 
 // ============================================================
@@ -2083,8 +2108,41 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
         }
     }
 
+    // The game's own feed is authoritative on sides: `activePlayer` is us and
+    // `allPlayers[].team` is ORDER (blue) or CHAOS (red). The LCU session the
+    // roster came from can leave our team unresolved, which defaulted to
+    // blue, so on red side the allies and enemies were swapped. Check the
+    // roster against the feed on every poll and swap it back if needed.
+    let team_of = |name: &str| -> Option<String> {
+        let k = name_key(name);
+        if k.is_empty() { return None; }
+        player_teams.iter().find(|(n, _)| name_key(n) == k).map(|(_, t)| t.clone())
+    };
+    let my_team: String = team_of(&active_name)
+        .or_else(|| team_of(my_name))
+        .unwrap_or_default();
+    if !my_team.is_empty() {
+        let side_votes = |list: &[LiveGamePlayer]| list.iter()
+            .filter_map(|p| team_of(&p.summoner_name))
+            .fold((0, 0), |(same, other), t| if t == my_team { (same + 1, other) } else { (same, other + 1) });
+        let (ally_same, ally_other) = side_votes(&live_state.allies);
+        let (enemy_same, enemy_other) = side_votes(&live_state.enemies);
+        if ally_other + enemy_same > ally_same + enemy_other {
+            log::warn!("Live roster sides were inverted (we are {}): swapping allies and enemies", my_team);
+            std::mem::swap(&mut live_state.allies, &mut live_state.enemies);
+        }
+        live_state.side = if my_team == "CHAOS" { "red".into() } else if my_team == "ORDER" { "blue".into() } else { String::new() };
+    }
+
+    // `activePlayer` confirms who the local player is, when its name is in the roster.
+    let active_in_roster = !active_name.is_empty() && live_state.allies.iter().chain(live_state.enemies.iter())
+        .any(|p| name_key(&p.summoner_name) == active_name);
+
     // Match live stats and positions to existing players by summoner name (case-insensitive)
     for player in live_state.allies.iter_mut().chain(live_state.enemies.iter_mut()) {
+        if active_in_roster {
+            player.is_local = name_key(&player.summoner_name) == active_name;
+        }
         let key = player_stats.keys()
             .find(|k| k.eq_ignore_ascii_case(&player.summoner_name))
             .cloned();
@@ -2115,10 +2173,10 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
         .map(|l| l.total_gold)
         .sum();
 
-    // Figure out which team is "my team" for event labeling
-    let my_team = player_teams.get(my_name).cloned().unwrap_or_default();
-
-    // Parse game events (objectives)
+    // Parse game events (objectives). `my_team` comes from the side check
+    // above; it used to be an exact lookup of `my_name`, which misses as soon
+    // as one side carries the #TAG, and then every objective read "Enemy".
+    let killer_team = |killer: &str| team_of(killer).map(|t| if t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
     let mut events = vec![];
     if let Some(ev_data) = raw.get("events").and_then(|e| e.get("Events")).and_then(|e| e.as_array()) {
         for ev in ev_data {
@@ -2129,27 +2187,27 @@ pub async fn poll_live_game_data(live_state: &mut LiveGameState, my_name: &str) 
                 "DragonKill" => {
                     let dragon = ev.get("DragonType").and_then(|v| v.as_str()).unwrap_or("Dragon");
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("DragonKill".to_string(), format!("{} {} killed", team, dragon))
                 }
                 "BaronKill" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("BaronKill".to_string(), format!("{} Baron killed", team))
                 }
                 "HeraldKill" | "RiftHeraldKill" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("HeraldKill".to_string(), format!("{} Herald killed", team))
                 }
                 "TurretKilled" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("TurretKilled".to_string(), format!("{} turret destroyed", team))
                 }
                 "InhibKilled" => {
                     let killer = ev.get("KillerName").and_then(|v| v.as_str()).unwrap_or("");
-                    let team = player_teams.get(killer).map(|t| if *t == my_team { "Ally" } else { "Enemy" }).unwrap_or("?");
+                    let team = killer_team(killer);
                     ("InhibKilled".to_string(), format!("{} inhibitor destroyed", team))
                 }
                 "Multikill" => {

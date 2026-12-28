@@ -211,6 +211,8 @@ interface LiveGameState {
   live_data: LiveGameData | null;
   recommended_build: ChampionBuild | null;
   recommended_alternatives: BuildAlternatives | null;
+  /** "blue" / "red": the local player's side; "" while unknown. */
+  side?: string;
 }
 
 interface SmurfAnalysis {
@@ -239,6 +241,8 @@ interface LiveGamePlayer {
   champ_wins: number;
   champ_kda: number;
   premade_group: number | null;
+  /** The player running the app. */
+  is_local?: boolean;
   live: LivePlayerStats | null;
 }
 
@@ -4850,7 +4854,7 @@ function LiveGamePlayerCard({ p, onViewPlayer, isEnemy, spellCd }: { p: LiveGame
   const champWr = p.champ_games > 0 ? (p.champ_wins / p.champ_games * 100) : 0;
   const live = p.live;
   return (
-    <div className="lg-player" onClick={() => onViewPlayer?.(p.puuid)} style={{ cursor: p.puuid ? "pointer" : "default" }}>
+    <div className={`lg-player ${p.is_local ? "lg-player-local" : ""}`} onClick={() => onViewPlayer?.(p.puuid)} style={{ cursor: p.puuid ? "pointer" : "default" }}>
       <div className="lg-champ-col">
         <ChampionIcon championId={p.champion_id} size={40} />
         {live && <span className="lg-level">{live.level}</span>}
@@ -5041,8 +5045,10 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
   const [alerts, setAlerts] = useState<{ id: string; text: string; type: "info" | "warning"; time: number }[]>([]);
   const alertManager = useAlertManager(setAlerts);
 
-  // Find local player
-  const localPlayer = game.allies.find(p => p.live != null) ?? game.allies[0];
+  // Find local player. It used to be the first ally with live stats, i.e.
+  // whoever came first in the roster, so the build panel could follow a
+  // teammate's items. The backend now flags the local player.
+  const localPlayer = game.allies.find(p => p.is_local) ?? game.allies.find(p => p.live != null) ?? game.allies[0];
   const localLive = localPlayer?.live;
   const build = game.recommended_build;
 
@@ -5105,6 +5111,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
           <span className="lg-timer">{ld ? formatGameTime(ld.game_time) : "Loading"}</span>
           <span className="lg-state-meta">
             {recording && <RecIndicator />}
+            {game.side && <span className={`lg-side lg-side-${game.side}`}>{game.side === "red" ? "Red side" : "Blue side"}</span>}
             <span className="lg-queue">{game.queue_name}</span>
           </span>
         </div>
@@ -5171,7 +5178,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
 
       <div className="lg-teams">
         <div className="lg-team">
-          <h4 className="cs-team-label cs-team-ally">Your team</h4>
+          <h4 className="cs-team-label cs-team-ally">Your team{game.side ? ` · ${game.side === "red" ? "red" : "blue"} side` : ""}</h4>
           <div className="lg-players">
             {sortByPosition(game.allies).map((p, i) => (
               <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} />
@@ -5179,7 +5186,7 @@ function LiveGameView({ game, onViewPlayer, recording }: { game: LiveGameState; 
           </div>
         </div>
         <div className="lg-team">
-          <h4 className="cs-team-label cs-team-enemy">Enemy team</h4>
+          <h4 className="cs-team-label cs-team-enemy">Enemy team{game.side ? ` · ${game.side === "red" ? "blue" : "red"} side` : ""}</h4>
           <div className="lg-players">
             {sortByPosition(game.enemies).map((p, i) => (
               <LiveGamePlayerCard key={i} p={p} onViewPlayer={onViewPlayer} isEnemy spellCd={spellCd} />
@@ -6373,6 +6380,7 @@ function OverlayApp() {
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     const me = game.allies.find(a => {
+      if (a.is_local) return true;
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     });
@@ -6406,6 +6414,7 @@ function OverlayApp() {
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     const me = game.allies.find(a => {
+      if (a.is_local) return true;
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     });
@@ -6485,6 +6494,7 @@ function OverlayApp() {
     const target = state.summoner_name.toLowerCase();
     const targetShort = target.split("#")[0];
     me = game.allies.find(a => {
+      if (a.is_local) return true;
       const n = a.summoner_name.toLowerCase();
       return n === target || n === targetShort || n.startsWith(targetShort + "#") || n.split("#")[0] === targetShort;
     }) ?? null;

@@ -751,6 +751,9 @@ pub struct LiveGameState {
     pub recommended_build: Option<ChampionBuild>,
     #[serde(default)]
     pub recommended_alternatives: Option<BuildAlternatives>,
+    /// "blue" / "red" for the local player's side, "" while unknown.
+    #[serde(default)]
+    pub side: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -779,6 +782,10 @@ pub struct LiveGamePlayer {
     // None = no premade signal. Assigned per team from shared recent match history.
     #[serde(default)]
     pub premade_group: Option<u8>,
+    /// The player running the app. Set from the LCU session (puuid, summoner
+    /// id or name) and confirmed by the Live Client's `activePlayer`.
+    #[serde(default)]
+    pub is_local: bool,
     // Live in-game stats (updated during game)
     pub live: Option<LivePlayerStats>,
 }
